@@ -59,8 +59,8 @@ packages = ["mcp_server"]
 exclude-newer = "7 days"
 
 [tool.uv.sources]
-groovemap-agent-tools = { git = "https://github.com/groovemap-music/python-libraries.git", rev = "2d7b1a5b8766ff915a39e66a3e70013d092c1bc1", subdirectory = "agent-tools" }
-groovemap-runtime = { git = "https://github.com/groovemap-music/python-libraries.git", rev = "2d7b1a5b8766ff915a39e66a3e70013d092c1bc1" }
+groovemap-agent-tools = { git = "https://github.com/groovemap-music/python-libraries.git", rev = "c440b6f8c23850ab20eb2851d4603cb63a58ce91", subdirectory = "agent-tools" }
+groovemap-runtime = { git = "https://github.com/groovemap-music/python-libraries.git", rev = "c440b6f8c23850ab20eb2851d4603cb63a58ce91" }
 
 [tool.ruff]
 line-length = 150
