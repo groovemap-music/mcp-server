@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-expected="2d7b1a5b8766ff915a39e66a3e70013d092c1bc1"
+expected="c440b6f8c23850ab20eb2851d4603cb63a58ce91"
 library_repo="${GROOVEMAP_LIBRARIES_REPO:-../python-libraries}"
 library_checkout=
 
