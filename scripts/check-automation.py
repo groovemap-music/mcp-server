@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CI_AUTOMATION_REVISION = "9c0473aa7042f4cd78939d4a4e8254af879c501d"
-RELEASE_AUTOMATION_REVISION = "9c0473aa7042f4cd78939d4a4e8254af879c501d"
+RELEASE_AUTOMATION_REVISION = "63ea12036e3200aaf25c4816499f921ceeb76ffb"
 PYTHON_LIBRARIES_REVISION = "c440b6f8c23850ab20eb2851d4603cb63a58ce91"
 
 
@@ -75,6 +75,10 @@ require(
     "release-command: just release-dry-run",
     "publish-image: true",
     "prepare-image-command: just prepare-image",
+)
+# Every image-publishing job releases one index for both native platforms.
+assert release.count("      platforms: linux/amd64,linux/arm64\n") == release.count("      publish-image: true\n"), (
+    "every image-publishing release job must set platforms: linux/amd64,linux/arm64"
 )
 
 for workflow in (ci, release):
