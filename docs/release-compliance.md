@@ -40,6 +40,10 @@ recorded in `pyproject.toml`. Neither workflow accepts a first-party repository 
 inherits secrets. CI maps only `CODECOV_TOKEN` explicitly, and uploads fail closed. Repository
 policy rejects the retired GitHub App credential markers and mutable workflow references.
 
+The release caller sets `platforms: linux/amd64,linux/arm64`. The shared workflow builds each
+platform on a native runner without emulation, attests each platform manifest, and publishes one
+version-tagged index that is also attested. Pin the index digest so each host pulls its native image.
+
 ## Historical publication note
 
 Before this repository became public, raw migration plans were preserved in private
