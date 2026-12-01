@@ -6,6 +6,9 @@ All notable changes to this project will be documented here by Commitizen.
 
 ### Release notes
 
+The `ghcr.io/groovemap-music/mcp-server` image is now released as one multi-platform index for
+`linux/amd64` and `linux/arm64`, so arm64 hosts run it without emulation.
+
 The shared libraries `groovemap-runtime` and `groovemap-agent-tools` now come from `python-libraries`
 at `c440b6f`, moved from `2d7b1a5`. Operators will see no change in this server: its tools, settings,
 environment variables, and exported metric names and buckets are unchanged. The range's
