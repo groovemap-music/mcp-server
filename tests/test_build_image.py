@@ -59,20 +59,22 @@ def test_isolated_config_honours_docker_config_environment(tmp_path: Path) -> No
     assert config == {"cliPluginsExtraDirs": [str(plugins)]}
 
 
-def test_isolated_config_stays_empty_without_operator_plugins(tmp_path: Path) -> None:
-    # Linux CI keeps plugins in system directories: no extra dir, no change in behaviour.
+def test_isolated_config_points_at_plugin_dir_even_when_absent(tmp_path: Path) -> None:
+    # Linux CI keeps plugins in system directories. The key is still written; Docker
+    # ignores a missing extra directory, so behaviour there is unchanged.
     home = tmp_path / "home"
     home.mkdir()
 
     config = _write_isolated_config(home, tmp_path / "isolated")
 
-    assert config == {}
+    assert config == {"cliPluginsExtraDirs": [str(home / ".docker" / "cli-plugins")]}
 
 
 def test_build_uses_isolated_config_and_buildx_load() -> None:
     build_script = (ROOT / "scripts" / "build-image.sh").read_text(encoding="utf-8")
 
     assert 'bash "${repo_root}/scripts/isolated-docker-config.sh" "${docker_config}"' in build_script
+    assert 'docker --config "${docker_config}" buildx version' in build_script
     assert 'docker --config "${docker_config}" buildx build --load' in build_script
     assert 'docker --config "${docker_config}" build ' not in build_script
 
