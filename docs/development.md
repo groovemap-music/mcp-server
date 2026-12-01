@@ -27,7 +27,9 @@ The same required workflow runs for every pull request, pushes to `main`, manual
 and the weekly schedule. There is no actor-specific or reduced dependency-update path. The
 only mapped CI secret is `CODECOV_TOKEN`; first-party source is fetched from public repositories
 at immutable revisions. Releases run only for version tags and use the immutable shared
-automation revision to attest package artifacts and the `mcp-server` image.
+automation revision to attest package artifacts and the `mcp-server` image. The image is published
+as one multi-platform index for `linux/amd64` and `linux/arm64`; each platform builds on a native
+runner, and `just automation-check` rejects a publishing job that omits either one.
 
 `pyproject.toml` and `uv.lock` pin `groovemap-agent-tools` and `groovemap-runtime` to the same
 public `python-libraries` commit. Runtime and ordinary development use installed packages,
