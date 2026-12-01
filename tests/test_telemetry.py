@@ -41,7 +41,7 @@ def metric_reader(monkeypatch: pytest.MonkeyPatch) -> InMemoryMetricReader:
     reader = InMemoryMetricReader()
     meter = MeterProvider(metric_readers=[reader]).get_meter("groovemap.mcp-server")
     tool_calls = meter.create_counter("groovemap.mcp.tool.calls", description="MCP tool invocations")
-    tool_duration = meter.create_histogram("groovemap.mcp.tool.duration", unit="s", description="MCP tool call duration")
+    tool_duration = server_telemetry.create_tool_duration_histogram(meter)
     monkeypatch.setattr(server_telemetry, "_tool_calls", tool_calls)
     monkeypatch.setattr(server_telemetry, "_tool_duration", tool_duration)
     return reader
@@ -186,6 +186,24 @@ class TestInstrumentedDecorator:
         durations = _data_points(metric_reader, "groovemap.mcp.tool.duration")
         assert len(durations) == 1
         assert dict(durations[0].attributes) == {"tool": "fake_tool"}
+
+    def test_duration_buckets_are_seconds_scale(self, metric_reader: InMemoryMetricReader) -> None:
+        """A 30 ms call lands in (0.025, 0.05], not in the millisecond-era (0, 5] default bucket."""
+        from common.runtime_metrics import SECONDS_DURATION_BUCKETS
+
+        import mcp_server.telemetry as server_telemetry
+
+        server_telemetry._tool_duration.record(0.030, {"tool": "fake_tool"})
+
+        durations = _data_points(metric_reader, "groovemap.mcp.tool.duration")
+        assert len(durations) == 1
+        point = durations[0]
+        assert list(point.explicit_bounds) == list(SECONDS_DURATION_BUCKETS)
+        assert point.count == 1
+        # bucket i covers (bounds[i-1], bounds[i]]; the 30 ms sample belongs to (0.025, 0.05].
+        bucket = next(i for i, count in enumerate(point.bucket_counts) if count)
+        assert point.explicit_bounds[bucket - 1] == 0.025
+        assert point.explicit_bounds[bucket] == 0.05
 
     def test_preserves_wrapped_function_metadata(self) -> None:
         """mcp.tool() relies on the wrapped signature/docstring to build its JSON schema."""
