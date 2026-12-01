@@ -173,7 +173,8 @@ The stable repository interface is:
 Pull requests, including Dependabot pull requests, run the same required CI graph. Weekly
 scheduled validation exercises that graph against newly disclosed dependency issues. Version
 tags are the only release trigger; they retain attested package artifacts and publish the
-repository-named `ghcr.io/groovemap-music/mcp-server` image.
+repository-named `ghcr.io/groovemap-music/mcp-server` image as one multi-platform index for
+`linux/amd64` and `linux/arm64`, with each platform built on a native runner.
 
 The framework-neutral `groovemap-agent-tools` dependency is owned by
 [`python-libraries`](https://github.com/groovemap-music/python-libraries/tree/main/agent-tools).
