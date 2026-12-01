@@ -19,6 +19,10 @@ bash "${repo_root}/scripts/isolated-docker-config.sh" "${docker_config}"
 active_context="$(docker context ls --format '{{if .Current}}{{.Name}}{{end}}' | sed -n '1p')"
 docker_host="$(docker context inspect "${active_context}" --format '{{.Endpoints.docker.Host}}')"
 
+# Fail loudly if the isolated config cannot see buildx, rather than letting
+# `docker build` fall back to the legacy builder.
+docker --config "${docker_config}" buildx version >/dev/null
+
 # Explicit buildx: never fall back to the legacy builder, which cannot cross-build.
 DOCKER_HOST="${docker_host}" docker --config "${docker_config}" buildx build --load \
   --build-arg "BUILD_DATE=${build_date}" \
