@@ -1,26 +1,46 @@
 """Tool-level metrics and tracing for the MCP registry."""
 
+from __future__ import annotations
+
 from collections.abc import Awaitable, Callable
 from functools import wraps
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from common import get_meter, get_tracer
+from common.runtime_metrics import SECONDS_DURATION_BUCKETS
 from opentelemetry.trace import Status, StatusCode
 
 
+if TYPE_CHECKING:
+    from opentelemetry.metrics import Histogram, Meter
+
+
 ToolHandler = Callable[..., Awaitable[dict[str, Any]]]
+
+
+def create_tool_duration_histogram(meter: Meter) -> Histogram:
+    """Build groovemap.mcp.tool.duration with seconds-scale boundaries.
+
+    The OpenTelemetry default boundaries (0, 5, 10, 25, ...) are meant for milliseconds, so
+    a histogram that records seconds would put nearly every call in the first bucket. The
+    runtime's shared SECONDS_DURATION_BUCKETS (0.1 ms to 60 s) fixes that and matches the
+    database and messaging histograms.
+    """
+    return meter.create_histogram(
+        "groovemap.mcp.tool.duration",
+        unit="s",
+        description="MCP tool call duration",
+        explicit_bucket_boundaries_advisory=list(SECONDS_DURATION_BUCKETS),
+    )
+
 
 _meter = get_meter("groovemap.mcp-server")
 _tool_calls = _meter.create_counter(
     "groovemap.mcp.tool.calls",
     description="MCP tool invocations",
 )
-_tool_duration = _meter.create_histogram(
-    "groovemap.mcp.tool.duration",
-    unit="s",
-    description="MCP tool call duration",
-)
+_tool_duration = create_tool_duration_histogram(_meter)
 _tracer = get_tracer("groovemap.mcp-server")
 
 
