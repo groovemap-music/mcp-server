@@ -4,18 +4,14 @@ All notable changes to this project will be documented here by Commitizen.
 
 ## Unreleased
 
-### Feat
+### Release notes
 
-- **tools**: document and regression-protect company credits in release details
-
-### Fix
-
-- **deps**: move `groovemap-runtime` and `groovemap-agent-tools` from `python-libraries`
-  `2d7b1a5` to `c440b6f`. Operators will see no change in this server: its tools, settings,
-  environment variables, and exported metric names and buckets are unchanged. The range's
-  PostgreSQL pool, Neo4j driver, RabbitMQ delivery, Valkey, and logging changes, including the
-  seconds-scale buckets for the database and messaging duration histograms, are in code this
-  server does not run.
+The shared libraries `groovemap-runtime` and `groovemap-agent-tools` now come from `python-libraries`
+at `c440b6f`, moved from `2d7b1a5`. Operators will see no change in this server: its tools, settings,
+environment variables, and exported metric names and buckets are unchanged. The range's
+PostgreSQL pool, Neo4j driver, RabbitMQ delivery, Valkey, and logging changes, including the
+seconds-scale buckets for the database and messaging duration histograms, are in code this
+server does not run.
 
 ## v0.2.2 (2026-09-15)
 
