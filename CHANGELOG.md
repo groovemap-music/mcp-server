@@ -2,12 +2,14 @@
 
 All notable changes to this project will be documented here by Commitizen.
 
-## Unreleased
+## v0.3.0 (2026-12-01)
 
 ### Release notes
 
 The `ghcr.io/groovemap-music/mcp-server` image is now released as one multi-platform index for
-`linux/amd64` and `linux/arm64`, so arm64 hosts run it without emulation.
+`linux/amd64` and `linux/arm64`, so arm64 hosts run it without emulation. This release publishes
+that image index, and its release workflow attests the index itself. Operators should pin the index
+digest, not a per-platform digest, so that each host pulls its own platform from one reference.
 
 The shared libraries `groovemap-runtime` and `groovemap-agent-tools` now come from `python-libraries`
 at `c440b6f`, moved from `2d7b1a5`. Operators will see no change in this server: its tools, settings,
@@ -15,6 +17,24 @@ environment variables, and exported metric names and buckets are unchanged. The 
 PostgreSQL pool, Neo4j driver, RabbitMQ delivery, Valkey, and logging changes, including the
 seconds-scale buckets for the database and messaging duration histograms, are in code this
 server does not run.
+
+### Feat
+
+- **search**: expose optional country filter on the search tool
+- **tools**: document and protect release company credits
+
+### Fix
+
+- **build**: match the isolated Docker config shape and verify buildx first
+- **build**: keep the operator's buildx plugin when the Docker config is isolated
+- **telemetry**: give groovemap.mcp.tool.duration seconds-scale buckets
+- **deps**: move groovemap-runtime and agent-tools to python-libraries c440b6f
+- **search**: note that releases without a country still match
+- **search**: state that country filters releases only
+- **deps**: upgrade msgpack past CVE-2026-114613
+- **deps**: upgrade filelock to 4.2.1 past CVE-2026-112940
+- **deps**: upgrade certifi and opentelemetry past PYSEC-2026-4320 and CVE-2026-114603
+- **deps**: update urllib3 to 2.8.0 (#8)
 
 ## v0.2.2 (2026-09-15)
 
