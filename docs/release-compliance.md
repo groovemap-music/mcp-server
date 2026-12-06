@@ -21,7 +21,9 @@ flowchart TD
 
 - `just check` verifies formatting, linting, documentation, promoted contracts, types, the MCP
   protocol surface, tests and coverage, package construction, installed-wheel behavior,
-  dependency licenses, secret scans, and version consistency.
+  dependency licenses, secret scans, publication hygiene, and version consistency. Publication
+  hygiene runs the script fetched by `just setup` from the `reusable-ci.yml` revision that
+  `ci.yml` pins, the same script CI runs.
 - `just audit` checks the locked Python environment for known vulnerabilities.
 - `just image` builds and inspects the repository-named non-root image with its exact source
   revision and MIT license metadata.
@@ -31,8 +33,11 @@ flowchart TD
 ## Automation
 
 The thin CI and release callers pin `groovemap-music/automation` by a reviewed forty-character
-commit. CI runs for pushes to `main`, ordinary and Dependabot-authored pull requests, manual
-dispatches, and weekly scheduled validation. Every pull request uses one required job graph;
+commit: `ci.yml` pins `reusable-ci.yml` and `release.yml` pins `reusable-release.yml`, both at
+`233a6a1d2c29f8c8fe6a7c36b19dc385936a044c`. Moving a pin means moving both callers, the expected
+revision in `scripts/check-automation.py`, and this note together. CI runs for pushes to `main`,
+ordinary and Dependabot-authored pull requests, manual dispatches, and weekly scheduled
+validation. Every pull request uses one required job graph;
 there is no actor-specific skip or reduced dependency-update path.
 
 Complete validation fetches the public `python-libraries` repository at the immutable revision
