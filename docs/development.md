@@ -18,7 +18,8 @@ The maintained recipe graph is:
 | `just ci-check` | Run source, type, protocol, automation, and version-preview checks. This is CI's primary check command. |
 | `just test` / `just coverage` | Run the adapter suite and write `coverage.xml`; `coverage` is the CI-facing alias. |
 | `just secret-scan` | Scan Git history and the working tree with Gitleaks. |
-| `just check` | Run `ci-check`, secret scans, coverage, build, isolated installation, and license checks. This is the authoritative local gate. |
+| `just hygiene --base origin/main` | Repository extension: run the publication-hygiene script that CI's `reusable-ci.yml` runs, over the working tree and every commit not yet on `origin/main`. `just setup` fetches that script at the commit `ci.yml` pins, so `check` stays offline. After a pin change, run `just setup` again; until then the recipe exits `2`. |
+| `just check` | Run `ci-check`, secret scans, coverage, build, isolated installation, license checks, and publication hygiene. This is the authoritative local gate. |
 | `just audit` | Run the network-backed locked-dependency vulnerability scan. |
 | `just image` | Build and inspect the non-root, repository-named local image. |
 | `just release-dry-run` | Run `just check`, stage first-party wheels, and assemble checksums, notices, SBOM, and provenance without publishing. |
