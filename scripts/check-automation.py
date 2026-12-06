@@ -4,8 +4,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CI_AUTOMATION_REVISION = "9c0473aa7042f4cd78939d4a4e8254af879c501d"
-RELEASE_AUTOMATION_REVISION = "d55ef787d397054b781473162aa6d475a9f376d9"
+CI_AUTOMATION_REVISION = "233a6a1d2c29f8c8fe6a7c36b19dc385936a044c"
+RELEASE_AUTOMATION_REVISION = "233a6a1d2c29f8c8fe6a7c36b19dc385936a044c"
 PYTHON_LIBRARIES_REVISION = "c440b6f8c23850ab20eb2851d4603cb63a58ce91"
 
 
@@ -54,7 +54,12 @@ require(
     "uv run python scripts/check-automation.py",
     "secret-scan:\n",
     "coverage: test",
-    "check: ci-check secret-scan coverage build install-check license-check",
+    "setup:\n    just hygiene --fetch\n    uv sync --dev --frozen\n",
+    'check: ci-check secret-scan coverage build install-check license-check (hygiene "--base" "origin/main")\n',
+    # The recipe is automation's documented "Run publication hygiene locally" recipe, copied unchanged.
+    "hygiene *args:\n    #!/usr/bin/env bash\n    set -euo pipefail\n    set -- {{args}}\n",
+    'pin="$(cat .github/workflows/*.yml | sed -nE ',
+    'exec python3 -I -B "$script" "$@"\n',
     "audit:\n",
     "image: prepare-image",
     "install-check: build",
