@@ -4,7 +4,9 @@ bash scripts/prepare-library-wheels.sh
 install_tmp="$(mktemp -d)"
 trap 'rm -rf "${install_tmp}"' EXIT
 uv venv "${install_tmp}/venv"
-uv pip install --python "${install_tmp}/venv/bin/python" --find-links .build/libraries dist/*.whl
+uv pip install --no-config --python "${install_tmp}/venv/bin/python" --require-hashes --requirements .build/requirements.txt
+uv pip install --no-config --python "${install_tmp}/venv/bin/python" --no-deps .build/libraries/*.whl dist/*.whl
+uv pip check --python "${install_tmp}/venv/bin/python"
 "${install_tmp}/venv/bin/python" -c 'from mcp_server.server import mcp; assert mcp.name == "GrooveMap"'
 "${install_tmp}/venv/bin/python" - <<'PY'
 import asyncio
