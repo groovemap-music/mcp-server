@@ -20,13 +20,15 @@ flowchart LR
 
 1. An MCP client invokes one of the server's sixteen tools.
 2. The MCP SDK validates the generated input schema, then `tool_routing` applies the
-   adapter's value policy and selects a promoted Catalog API v1 route.
+   adapter's value policy, including a per-tool cap on every free-form string argument, and
+   selects a promoted Catalog API v1 route.
 3. The catalog routes are public, no-token Catalog API routes; the three delegated tools
    carry a scoped app token supplied by configuration; erasure and export are never
    exposed as tools. `catalog-api` applies route validation, rate limiting, query
    semantics, and persistence policy.
-4. The server returns the Catalog API JSON result as the MCP tool result. Transport and
-   upstream failures are returned as structured error objects.
+4. The server streams the Catalog API reply, reads at most 1 MiB of it, and returns the JSON
+   result once, as the text content of the MCP tool result (no `structuredContent` copy).
+   A longer reply, and transport and upstream failures, are returned as error objects.
 
 The promoted contract under [`contracts/catalog-api/mcp-server/v1`](../contracts/catalog-api/mcp-server/v1)
 is the compatibility boundary. [`routes.json`](../contracts/catalog-api/mcp-server/v1/routes.json)

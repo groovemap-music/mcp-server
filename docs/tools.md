@@ -84,6 +84,27 @@ unauthenticated write.
   the published consent vocabulary (`product_analytics` and `model_training`). Both are checked before the
   delegation check and before any request, so a value outside the vocabulary is an MCP error
   here rather than a 422 from the producer.
+- Every free-form string argument has a per-tool length cap, checked before any request; a
+  value over its cap returns an error naming the argument, its length, and the cap (the value
+  itself is not echoed), with no request sent:
+
+  | Arguments | Cap |
+  | --- | --- |
+  | `nlq_query` `query` | 2,000 characters |
+  | `search` `query`; `find_path` `from_name` and `to_name`; `get_trends` `name`; `get_genre_details` `genre_name`; `get_style_details` `style_name` | 500 characters |
+  | `lookup_release` `value` | 200 characters |
+  | `search` `media` and `country` | 64 entries of at most 100 characters each |
+  | `search` `types` | 64 characters |
+  | `record_recommendation_outcome` `impression_id` and `item_id` | 64 characters |
+  | `find_path` `from_type` and `to_type`; `get_trends` `entity_type`; `lookup_release` `provider`; `record_recommendation_outcome` `outcome`; `set_consent` `purpose` | 32 characters |
+  | `artist_id`, `label_id`, `release_id` | 20 characters |
+
+- A Catalog API reply is streamed and read only up to 1 MiB (1,048,576 bytes, counted after
+  content decoding). A longer reply is abandoned, and the tool returns
+  `{"error": "API response exceeded the 1,048,576-byte limit", ...}` instead of any part of
+  it. The largest promoted replies, such as the whole genre tree, are tens of kilobytes.
+- A result is sent once: as JSON text in the tool result's `content`. Tools publish no output
+  schema and send no `structuredContent` copy of the same payload.
 - Catalog API HTTP and transport failures become structured MCP error results instead of
   direct database errors.
 

@@ -1,5 +1,9 @@
 """Argument policy and Catalog API routing for GrooveMap MCP tools."""
 
+import inspect
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import wraps
 from typing import Any
 from urllib.parse import quote as url_quote
 
@@ -30,6 +34,80 @@ _RECOMMENDATION_OUTCOMES = ("opened", "saved", "dismissed", "hidden")
 # The consent vocabulary comes from the runtime rather than a literal here, so this tool and
 # the producer's own 422 are answering from the same list.
 _CONSENT_PURPOSES = consent_purposes()
+
+
+_Handler = Callable[..., Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class _ListCap:
+    """The cap on a list-of-strings argument: how many entries, and how long each may be."""
+
+    items: int
+    chars: int
+
+
+def _cap_error(tool: str, name: str, value: object, cap: int | _ListCap) -> dict[str, Any] | None:
+    """Return the refusal for one argument over its cap, else None. The value is never echoed."""
+    if isinstance(cap, _ListCap):
+        if not isinstance(value, list):
+            return None
+        if len(value) > cap.items:
+            problem = f"{name} has too many entries: {len(value):,}; {tool} accepts at most {cap.items:,}"
+        else:
+            longest = max((len(item) for item in value if isinstance(item, str)), default=0)
+            if longest <= cap.chars:
+                return None
+            problem = f"{name} has an entry that is too long: {longest:,} characters; {tool} accepts at most {cap.chars:,} per entry"
+    else:
+        if not isinstance(value, str) or len(value) <= cap:
+            return None
+        problem = f"{name} is too long: {len(value):,} characters; {tool} accepts at most {cap:,}"
+    return {"error": problem, "detail": "No request was sent to the Catalog API."}
+
+
+def _capped(**caps: int | _ListCap) -> Callable[[_Handler], _Handler]:
+    """Refuse a call before the handler runs when a string argument is over its per-tool cap.
+
+    Every free-form string or list-of-strings parameter of a registered tool names a cap here,
+    and `tests/test_size_limits.py` checks that none is missing, so no argument reaches the Catalog
+    API (as a path segment, query parameter or body) unbounded. The caps are published on the
+    wrapper as `__argument_caps__`.
+    """
+
+    def decorator(func: _Handler) -> _Handler:
+        signature = inspect.signature(func)
+        if unknown := set(caps) - set(signature.parameters):
+            msg = f"{func.__name__} has no parameter(s) {sorted(unknown)} to cap"
+            raise TypeError(msg)
+
+        @wraps(func)
+        async def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            arguments = signature.bind_partial(*args, **kwargs).arguments
+            for name, cap in caps.items():
+                if name in arguments and (error := _cap_error(func.__name__, name, arguments[name], cap)):
+                    return error
+            return await func(*args, **kwargs)
+
+        wrapper.__argument_caps__ = dict(caps)  # type: ignore[attr-defined]
+        return wrapper
+
+    return decorator
+
+
+# Per-argument caps, in characters. Closed-set values (types, entity types, providers,
+# outcomes, purposes) only need room for the longest valid spelling; Discogs ids fit in a
+# 64-bit integer (19 digits); impression and item ids are UUIDs. Names and queries get room for
+# any real title or question without letting a megabyte through.
+_ID_CHARS = 20
+_CHOICE_CHARS = 32
+_TYPES_CHARS = 64
+_NAME_CHARS = 500
+_SEARCH_QUERY_CHARS = 500
+_NLQ_QUERY_CHARS = 2_000
+_LOOKUP_VALUE_CHARS = 200
+_UUID_CHARS = 64
+_FILTER_LIST = _ListCap(items=64, chars=100)
 
 
 def _validate_numeric_id(value: str, name: str) -> dict[str, Any] | None:
@@ -66,6 +144,7 @@ def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple
     return segment, None
 
 
+@_capped(query=_SEARCH_QUERY_CHARS, types=_TYPES_CHARS, media=_FILTER_LIST, country=_FILTER_LIST)
 async def search(
     ctx: Context[AppContext, Any],
     query: str,
@@ -80,7 +159,7 @@ async def search(
     with highlights and facet counts (by type, genre, decade).
 
     Args:
-        query: Search terms (minimum 3 characters).
+        query: Search terms (3 to 500 characters).
         types: Comma-separated entity types to search (artist, label, master, release).
         media: Optional family or medium ids (ADR 0007 canonical media taxonomy) to narrow
             release results to specific media — for example ["cassette"] would not match
@@ -123,6 +202,7 @@ async def search(
 search.__doc__ = (search.__doc__ or "").format(families=", ".join(_MEDIA_FAMILIES))
 
 
+@_capped(artist_id=_ID_CHARS)
 async def get_artist_details(
     ctx: Context[AppContext, Any],
     artist_id: str,
@@ -140,6 +220,7 @@ async def get_artist_details(
     return await api_get(app_context(ctx), f"/api/node/{artist_id}", {"type": "artist"})
 
 
+@_capped(label_id=_ID_CHARS)
 async def get_label_details(
     ctx: Context[AppContext, Any],
     label_id: str,
@@ -157,6 +238,7 @@ async def get_label_details(
     return await api_get(app_context(ctx), f"/api/node/{label_id}", {"type": "label"})
 
 
+@_capped(release_id=_ID_CHARS)
 async def get_release_details(
     ctx: Context[AppContext, Any],
     release_id: str,
@@ -187,6 +269,7 @@ async def get_release_details(
     return await api_get(app_context(ctx), f"/api/node/{release_id}", {"type": "release"})
 
 
+@_capped(genre_name=_NAME_CHARS)
 async def get_genre_details(
     ctx: Context[AppContext, Any],
     genre_name: str,
@@ -207,6 +290,7 @@ async def get_genre_details(
     return await api_get(app_context(ctx), f"/api/node/{segment}", {"type": "genre"})
 
 
+@_capped(style_name=_NAME_CHARS)
 async def get_style_details(
     ctx: Context[AppContext, Any],
     style_name: str,
@@ -227,6 +311,7 @@ async def get_style_details(
     return await api_get(app_context(ctx), f"/api/node/{segment}", {"type": "style"})
 
 
+@_capped(from_name=_NAME_CHARS, from_type=_CHOICE_CHARS, to_name=_NAME_CHARS, to_type=_CHOICE_CHARS)
 async def find_path(
     ctx: Context[AppContext, Any],
     from_name: str,
@@ -264,6 +349,7 @@ async def find_path(
     )
 
 
+@_capped(name=_NAME_CHARS, entity_type=_CHOICE_CHARS)
 async def get_trends(
     ctx: Context[AppContext, Any],
     name: str,
@@ -292,6 +378,7 @@ async def get_graph_stats(ctx: Context[AppContext, Any]) -> dict[str, Any]:
     return await api_get(app_context(ctx), "/api/graph/stats")
 
 
+@_capped(artist_id=_ID_CHARS)
 async def get_collaborators(
     ctx: Context[AppContext, Any],
     artist_id: str,
@@ -325,6 +412,7 @@ async def get_genre_tree(ctx: Context[AppContext, Any]) -> dict[str, Any]:
     return await api_get(app_context(ctx), "/api/genre-tree")
 
 
+@_capped(query=_NLQ_QUERY_CHARS)
 async def nlq_query(
     ctx: Context[AppContext, Any],
     query: str,
@@ -334,6 +422,7 @@ async def nlq_query(
     The system interprets your question, queries the graph using appropriate
     tools, and returns a natural language answer with referenced entities.
     Use this for complex questions that span multiple entities or relationships.
+    The question may be up to 2,000 characters.
 
     Examples:
     - "Find artists who recorded for both Factory Records and Rough Trade"
@@ -343,6 +432,7 @@ async def nlq_query(
     return await api_post(app_context(ctx), "/api/nlq/query", json_data={"query": query})
 
 
+@_capped(provider=_CHOICE_CHARS, value=_LOOKUP_VALUE_CHARS)
 async def lookup_release(
     ctx: Context[AppContext, Any],
     provider: str,
@@ -375,6 +465,7 @@ async def lookup_release(
 lookup_release.__doc__ = (lookup_release.__doc__ or "").format(providers=", ".join(sorted(_VALID_LOOKUP_PROVIDERS)))
 
 
+@_capped(impression_id=_UUID_CHARS, item_id=_UUID_CHARS, outcome=_CHOICE_CHARS)
 async def record_recommendation_outcome(
     ctx: Context[AppContext, Any],
     impression_id: str,
@@ -435,6 +526,7 @@ async def get_consent(ctx: Context[AppContext, Any]) -> dict[str, Any]:
     return await api_get(app, "/api/user/consent")
 
 
+@_capped(purpose=_CHOICE_CHARS)
 async def set_consent(
     ctx: Context[AppContext, Any],
     purpose: str,

@@ -16,6 +16,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
+from tests.conftest import json_response, verb_backed_client
+
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -93,7 +95,7 @@ def app_ctx() -> Any:
     """Create an AppContext with a mocked httpx client (mirrors tests/test_server.py)."""
     from mcp_server.server import AppContext
 
-    client = MagicMock(spec=httpx.AsyncClient)
+    client = verb_backed_client()
     return AppContext(client=client, base_url="http://test-api:8004")
 
 
@@ -106,10 +108,7 @@ def mock_context(app_ctx: Any) -> Any:
 
 
 def _mock_response(json_data: dict[str, Any], status_code: int = 200) -> httpx.Response:
-    resp = MagicMock(spec=httpx.Response)
-    resp.json.return_value = json_data
-    resp.status_code = status_code
-    return resp
+    return json_response(json_data, status_code)
 
 
 def _data_points(reader: InMemoryMetricReader, metric_name: str) -> list[Any]:
