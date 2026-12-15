@@ -590,10 +590,9 @@ class TestFindPath:
 
         result = await find_path(from_name="Nobody", from_type="artist", to_name="Y", to_type="artist", ctx=mock_context)
 
-        # A real 404 reply raises in raise_for_status, so today the producer's own text is
-        # replaced by the status (gm-mcp-server-uk1 carries it through). The old mock never
-        # raised, which is why this used to see the body.
-        assert result["error"] == "API returned HTTP 404"
+        # The producer's own reason travels with the status, so the agent learns which end
+        # is missing rather than only that something answered 404.
+        assert result == {"error": "API returned HTTP 404: Artist 'Nobody' not found", "status": 404, "route": "/api/path"}
 
     @pytest.mark.asyncio
     async def test_max_depth_above_api_ceiling_is_clamped_to_10(self, mock_context, app_ctx):

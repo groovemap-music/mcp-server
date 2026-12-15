@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 ToolHandler = Callable[..., Awaitable[dict[str, Any]]]
 
 
+def is_error_result(result: object) -> bool:
+    """Return whether a tool handler's result reports a failure: a mapping with an `error` key."""
+    return isinstance(result, dict) and "error" in result
+
+
 def create_tool_duration_histogram(meter: Meter) -> Histogram:
     """Build groovemap.mcp.tool.duration with seconds-scale boundaries.
 
@@ -66,7 +71,7 @@ def instrumented(tool_name: str) -> Callable[[ToolHandler], ToolHandler]:
                     raise
 
                 duration = perf_counter() - start
-                outcome = "error" if isinstance(result, dict) and "error" in result else "success"
+                outcome = "error" if is_error_result(result) else "success"
                 _tool_calls.add(1, {"tool": tool_name, "outcome": outcome})
                 _tool_duration.record(duration, {"tool": tool_name})
                 span.set_attribute("outcome", outcome)

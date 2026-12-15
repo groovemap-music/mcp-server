@@ -67,8 +67,8 @@ accept a scoped app token on `POST /api/activity/events`, `GET /api/user/consent
 `PUT /api/user/consent/{purpose}`; the producer revision pinned by the promoted contract is
 one of them. An older producer allows only `collection:read` and authenticates those routes
 with a session alone. Against such a producer a configured token is accepted by this adapter
-and rejected by the producer, which surfaces here as an HTTP error result rather than a
-delegation error.
+and rejected by the producer, which surfaces here as an `API returned HTTP 401` or `403`
+error result carrying the producer's reason, rather than a delegation error.
 
 ### What delegation deliberately cannot do
 
