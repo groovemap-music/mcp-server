@@ -1279,6 +1279,67 @@ class TestLifespanTokenSource:
             assert app.app_token is None
 
 
+class TestBaseUrlNeverLogsCredentials:
+    """`API_BASE_URL` may carry credentials; the startup log and the adapter's error logs mask them."""
+
+    @pytest.mark.parametrize(
+        ("configured", "logged"),
+        [
+            ("http://user:hunter2@127.0.0.1:9/", "http://***:***@127.0.0.1:9/"),
+            ("https://hunter2@catalog-api.internal", "https://***@catalog-api.internal"),
+            ("http://catalog-api:8004/?token=hunter2&region=eu", "http://catalog-api:8004/?token=***&region=eu"),
+            ("http://catalog-api:8004/?api_key=hunter2&access_token=hunter2", "http://catalog-api:8004/?api_key=***&access_token=***"),
+            ("http://localhost:8004", "http://localhost:8004"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_startup_log_masks_userinfo_and_token_parameters(self, monkeypatch, configured, logged):
+        from structlog.testing import capture_logs
+
+        from mcp_server.server import app_lifespan
+
+        monkeypatch.setenv("API_BASE_URL", configured)
+        with capture_logs() as logs:
+            async with app_lifespan(MagicMock()) as app:
+                assert app.base_url == configured  # the client still uses the real value
+
+        ready = [entry for entry in logs if entry["event"] == "🚀 MCP server ready"]
+        assert [entry["api_base_url"] for entry in ready] == [logged]
+        assert "hunter2" not in repr(logs)
+
+    @pytest.mark.parametrize(
+        ("url", "redacted"),
+        [
+            ("http://user:pass@[::1]:8004/base", "http://***:***@[::1]:8004/base"),
+            ("http://user@host", "http://***@host"),
+            ("http://host/?Signature=abc&X-Amz-Credential=def&page=2", "http://host/?Signature=***&X-Amz-Credential=***&page=2"),
+            ("http://host/?password=&q=a+b", "http://host/?password=***&q=a+b"),
+            ("http://host/?q=a%20b", "http://host/?q=a%20b"),
+            ("http://user:pass@host:notaport", "<unparseable URL>"),
+        ],
+    )
+    def test_redact_url(self, url, redacted):
+        from mcp_server.catalog_api import redact_url
+
+        assert redact_url(url) == redacted
+
+    @pytest.mark.asyncio
+    async def test_a_failure_log_masks_the_base_url_in_the_exception(self):
+        from structlog.testing import capture_logs
+
+        from mcp_server.catalog_api import AppContext, api_get
+
+        base_url = "http://user:hunter2@catalog-api.internal:8004"
+        app = AppContext(client=verb_backed_client(), base_url=base_url)
+        app.client.get = AsyncMock(side_effect=httpx.ConnectError(f"cannot reach {base_url}/api/graph/stats"))
+
+        with capture_logs() as logs:
+            await api_get(app, "/api/graph/stats")
+
+        assert "hunter2" not in repr(logs)
+        assert logs[-1]["error"] == "ConnectError('cannot reach <API_BASE_URL>/api/graph/stats')"
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------

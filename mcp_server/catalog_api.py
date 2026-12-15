@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 import structlog
@@ -27,6 +28,52 @@ DELEGATION_NOT_CONFIGURED = "delegation not configured"
 # media and company blocks) are tens of kilobytes, so 1 MiB is ample headroom while keeping a
 # runaway reply out of memory and out of an agent's context window.
 MAX_RESPONSE_BYTES = 1_048_576
+
+
+# A query parameter whose name looks like it carries a credential. Its value is masked
+# wherever the configured base URL is logged.
+_SECRET_PARAM = re.compile(r"token|key|secret|passw|auth|sig|credential", re.IGNORECASE)
+
+# What a masked credential reads as.
+REDACTED = "***"
+
+# What the configured base URL reads as when it is masked out of exception text.
+BASE_URL_PLACEHOLDER = "<API_BASE_URL>"
+
+
+def redact_url(url: str) -> str:
+    """Return `url` with credentials masked, for logging the configured Catalog API base URL.
+
+    `API_BASE_URL` may carry `user:password@` userinfo or a token query parameter, and
+    neither belongs in a log. The username and password are each replaced by `***`, as is
+    the value of any query parameter whose name looks like a credential (`token`, `api_key`,
+    `secret`, `password`, `auth`, `sig`, ...). Scheme, host, port, and path are kept so an
+    operator can still see where the server is pointed. A value that does not parse as a URL
+    is not echoed at all.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return "<unparseable URL>"
+    netloc = parts.netloc
+    if parts.username is not None or parts.password is not None:
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        userinfo = REDACTED if parts.password is None else f"{REDACTED}:{REDACTED}"
+        netloc = f"{userinfo}@{host}" + (f":{port}" if port is not None else "")
+    query = parts.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        if any(_SECRET_PARAM.search(name) for name, _ in pairs):
+            query = urlencode([(name, REDACTED if _SECRET_PARAM.search(name) else value) for name, value in pairs], safe="*")
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def _mask_base_url(text: str, app: AppContext) -> str:
+    """Return `text` with every occurrence of the configured base URL replaced by a placeholder."""
+    return text.replace(app.base_url, BASE_URL_PLACEHOLDER) if app.base_url else text
 
 
 @dataclass
@@ -227,13 +274,14 @@ async def _call(app: AppContext, method: str, path: str, **request: Any) -> dict
             "route": path,
         }
     except httpx.TimeoutException as exc:
-        logger.error("API request timed out", route=path, error=repr(exc))
+        logger.error("API request timed out", route=path, error=_mask_base_url(repr(exc), app))
         return {"error": f"API request timed out: {_timeout_cause(app, exc)}", "route": path}
     except Exception as exc:
-        logger.error("API request failed", route=path, error=repr(exc))
-        # An exception's text is not ours to vouch for, so the configured base URL is masked
-        # in it in case a client library quotes the request URL back.
-        message = str(exc).strip().replace(app.base_url, "<API_BASE_URL>") or type(exc).__name__
+        # An exception's text is not ours to vouch for, so the configured base URL, which may
+        # carry credentials, is masked in what is logged and returned in case a client library
+        # quotes the request URL back.
+        logger.error("API request failed", route=path, error=_mask_base_url(repr(exc), app))
+        message = _mask_base_url(str(exc).strip(), app) or type(exc).__name__
         return {"error": f"API request failed: {message}", "route": path}
 
 

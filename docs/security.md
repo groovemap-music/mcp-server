@@ -32,6 +32,12 @@ a scoped app token supplied by configuration; erasure and export are never expos
 trusted local or deployment boundary, because the catalog half of the surface is protected by
 that boundary and nothing else.
 
+If `API_BASE_URL` carries credentials (`user:password@` userinfo, or a query parameter such as
+`token` or `api_key`), they stay out of logs and tool results. The startup log prints the URL
+with each of them masked as `***`, error logs and results replace the base URL with
+`<API_BASE_URL>` wherever an exception quotes it, and a failed tool call names only the route
+path.
+
 The delegated half is `record_recommendation_outcome`, `get_consent`, and `set_consent`. They
 act for a collector, so they need a credential, and `GROOVEMAP_CATALOG_APP_TOKEN` is the only
 way to supply one: `app_lifespan` reads it once at startup, no tool accepts it as an argument,
