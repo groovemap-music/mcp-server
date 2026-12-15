@@ -1,8 +1,11 @@
 # GrooveMap MCP server
 
-`mcp-server` presents the GrooveMap music catalog as sixteen
+`mcp-server` presents the GrooveMap music catalog as
 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools, so an AI assistant
-or other MCP client can search and read the catalog. It translates MCP tool calls into HTTP
+or other MCP client can search and read the catalog. All thirteen catalog tools only read.
+A deployment that configures delegation adds three tools that act for the collector, and two
+of them write: they record recommendation outcomes and grant or revoke consent. Each tool's
+MCP annotations say whether it reads or writes. It translates MCP tool calls into HTTP
 requests to the separately deployed
 [`catalog-api`](https://github.com/groovemap-music/catalog-api); it never connects directly
 to a database.
@@ -40,13 +43,14 @@ Thirteen tools read the catalog:
 | `lookup_release` | Resolve a barcode, catalogue number, or matrix inscription to a release |
 
 Three more tools act for the collector (the person whose account is in use) rather than
-reading the catalog. They require a delegated app token and decline without one:
+reading the catalog. They are offered only when the deployment configures a delegated app
+token; without one the server lists only the thirteen catalog tools:
 
 | Delegated tool | Purpose |
 | --- | --- |
 | `record_recommendation_outcome` | Report what the collector did with a recommendation |
 | `get_consent` | Read the collector's current consent decisions |
-| `set_consent` | Grant or revoke consent for one purpose |
+| `set_consent` | Grant or revoke consent for one purpose; a grant is confirmed with the collector first |
 
 Erasure and export are not tools. They are session-only rights the collector exercises for
 themselves; see [transports and security](docs/security.md).
@@ -113,8 +117,9 @@ both hops within a trusted boundary unless `deployment` supplies those controls.
 The three delegated tools are the exception. They present a `catalog-api` app token read
 once at startup from `GROOVEMAP_CATALOG_APP_TOKEN`, minted by the collector they act for
 with the scopes `activity:write`, `consent:read`, and `consent:write`. Delegation is opt-in:
-with the variable unset those three tools decline without calling the API and everything
-else is unaffected. The producer must accept scoped app tokens on the activity and consent
+with the variable unset the server does not offer those three tools and everything else is
+unaffected. `set_consent` asks the collector, through the MCP client, to confirm every grant
+before sending it. The producer must accept scoped app tokens on the activity and consent
 routes, which `catalog-api` does from `v0.2.0`; configure the token only against such a
 producer. Erasure and export are session-only rights and are exposed as no tool
 at all. The [configuration guide](docs/configuration.md#delegated-app-token) covers minting,

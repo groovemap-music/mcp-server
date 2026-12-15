@@ -18,7 +18,8 @@ flowchart LR
 
 ## Request path
 
-1. An MCP client invokes one of the server's sixteen tools.
+1. An MCP client invokes one of the server's tools: the thirteen catalog tools, plus the
+   three delegated tools when the deployment configures a delegated app token.
 2. The MCP SDK validates the generated input schema, then `tool_routing` applies the
    adapter's value policy, including a per-tool cap on every free-form string argument, and
    selects a promoted Catalog API v1 route.

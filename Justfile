@@ -76,7 +76,7 @@ test:
 coverage: test
 
 protocol-check:
-    uv run pytest tests/test_mcp_tools_regression.py tests/test_contract.py
+    uv run pytest tests/test_mcp_tools_regression.py tests/test_contract.py tests/test_tool_safety.py
 
 build:
     uv build --out-dir dist --clear

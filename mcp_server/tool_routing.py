@@ -4,13 +4,17 @@ import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import wraps
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote as url_quote
 
 from common.agent_tools.discovery import validate_media_filter
 from common.events import consent_purposes
 from common.media import family_ids
+from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation, DeclinedElicitation
 from mcp.server.mcpserver import Context  # noqa: TC002 -- identifies injected context to the MCP SDK
+from mcp.server.mcpserver.resolve import Elicit, Resolve
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
 
 from mcp_server.catalog_api import AppContext, api_get, api_post, api_put, app_context, delegation_error
 from mcp_server.catalog_api import find_path as api_find_path
@@ -477,7 +481,7 @@ async def record_recommendation_outcome(
     One impression can accrue several outcomes over time, which is why this records an
     event carrying the impression's id rather than updating the impression itself. Take
     `impression_id` and `item_id` from the recommendation you are reporting on; do not
-    invent either.
+    invent either. A blank id is refused and records nothing.
 
     Requires a delegated app token; without one this returns a
     "delegation not configured" error and records nothing.
@@ -490,6 +494,12 @@ async def record_recommendation_outcome(
     outcome_lower = outcome.lower()
     if outcome_lower not in _RECOMMENDATION_OUTCOMES:
         return {"error": f"Invalid outcome: {outcome}. Must be one of: {', '.join(_RECOMMENDATION_OUTCOMES)}"}
+    for name, value in (("impression_id", impression_id), ("item_id", item_id)):
+        if not value.strip():
+            return {
+                "error": f"Invalid {name}: must not be empty",
+                "detail": "Take it from the recommendation being reported on. No event was recorded.",
+            }
 
     app = app_context(ctx)
     if error := delegation_error(app):
@@ -526,11 +536,75 @@ async def get_consent(ctx: Context[AppContext, Any]) -> dict[str, Any]:
     return await api_get(app, "/api/user/consent")
 
 
+class ConsentGrantConfirmation(BaseModel):
+    """Confirm that you want to grant this GrooveMap consent."""
+
+    grant: bool = Field(description="Grant this consent")
+
+
+# The resolver's answer when the client has not declared form elicitation, so there is no way
+# to ask the collector. It is a plain value rather than the SDK's protocol error so the tool can
+# say why in its own error result.
+_CANNOT_ASK = "client cannot ask the collector"
+
+_GrantAnswer = AcceptedElicitation[Any] | DeclinedElicitation | CancelledElicitation
+
+
+async def _ask_to_confirm_grant(ctx: Context[AppContext, Any], purpose: str, granted: bool) -> Elicit[ConsentGrantConfirmation] | str | None:
+    """Ask the collector to confirm a consent grant, through the client (MCP elicitation).
+
+    A grant changes what the collector has agreed to, and the request to make one can come
+    from text the assistant read (a catalog entry, an NLQ answer) rather than from the
+    collector. So the server asks them itself. Nothing is asked for a revocation, or for a
+    call the tool will refuse anyway (an unknown purpose, no delegation). The SDK carries the
+    question on whichever channel the negotiated protocol uses: a mid-call
+    `elicitation/create` request before 2026-07-28, an `InputRequiredResult` the client answers
+    and retries with from 2026-07-28. A bare `elicitation: {}` declaration counts as form
+    support, as the SDK itself treats it.
+    """
+    if not granted or purpose not in _CONSENT_PURPOSES or delegation_error(app_context(ctx)):
+        return None
+    elicitation = ctx.client_capabilities.elicitation if ctx.client_capabilities else None
+    if elicitation is None or (elicitation.form is None and elicitation.url is not None):
+        return _CANNOT_ASK
+    return Elicit(
+        f"An assistant is asking to grant GrooveMap consent for '{purpose}' on your account. Grant it only if you asked for this yourself.",
+        ConsentGrantConfirmation,
+    )
+
+
+_GRANT_NOT_CONFIRMED = "consent not granted: the collector did not confirm it"
+_UNCHANGED = "No request was sent to the Catalog API; the consent decision is unchanged."
+
+
+def _grant_refusal(confirmation: _GrantAnswer | None) -> dict[str, Any] | None:
+    """Return the refusal for a grant the collector did not confirm, else None.
+
+    Fails closed: no answer at all (a direct call that did not go through the MCP server),
+    a client that cannot ask, a decline, a cancel, and an accepted "no" all refuse.
+    """
+    if isinstance(confirmation, AcceptedElicitation):
+        if confirmation.data == _CANNOT_ASK:
+            return {
+                "error": "consent not granted: this client cannot ask the collector to confirm it",
+                "detail": (
+                    "Granting consent needs an MCP client that supports form elicitation, so the collector can "
+                    f"confirm the grant themselves. {_UNCHANGED}"
+                ),
+            }
+        if isinstance(confirmation.data, ConsentGrantConfirmation) and confirmation.data.grant:
+            return None
+        return {"error": _GRANT_NOT_CONFIRMED, "detail": f"The collector answered no. {_UNCHANGED}"}
+    action = confirmation.action if confirmation is not None else "not asked"
+    return {"error": _GRANT_NOT_CONFIRMED, "detail": f"The confirmation was {action}. {_UNCHANGED}"}
+
+
 @_capped(purpose=_CHOICE_CHARS)
 async def set_consent(
     ctx: Context[AppContext, Any],
     purpose: str,
     granted: bool,
+    confirmation: Annotated[_GrantAnswer | None, Resolve(_ask_to_confirm_grant)] = None,
 ) -> dict[str, Any]:
     """Grant or revoke the collector's consent for one purpose.
 
@@ -539,8 +613,10 @@ async def set_consent(
     what says whether this call was the one that moved it.
 
     Only ask for this on the collector's own instruction — consent is theirs to give, and a
-    delegated token is not their decision. Requires a delegated app token; without one this
-    returns a "delegation not configured" error and changes nothing.
+    delegated token is not their decision. A grant is confirmed with the collector first: the
+    server asks them through the client (MCP elicitation) and grants nothing unless they
+    accept. A client that cannot ask them gets an error and nothing is granted. A revocation
+    needs no confirmation.
 
     Args:
         purpose: The consent purpose to set — one of {purposes}.
@@ -553,13 +629,16 @@ async def set_consent(
     if error := delegation_error(app):
         return error
 
+    if granted and (refusal := _grant_refusal(confirmation)):
+        return refusal
+
     return await api_put(app, f"/api/user/consent/{url_quote(purpose, safe='')}", json_data={"granted": granted})
 
 
 set_consent.__doc__ = (set_consent.__doc__ or "").format(purposes=", ".join(_CONSENT_PURPOSES))
 
 
-TOOL_HANDLERS = (
+CATALOG_HANDLERS = (
     search,
     get_artist_details,
     get_label_details,
@@ -573,7 +652,30 @@ TOOL_HANDLERS = (
     get_genre_tree,
     nlq_query,
     lookup_release,
+)
+
+# The tools that act for the collector with the delegated app token. A deployment without the
+# token does not offer them at all (see `withdraw_delegated_tools`).
+DELEGATED_HANDLERS = (
     record_recommendation_outcome,
     get_consent,
     set_consent,
 )
+
+TOOL_HANDLERS = CATALOG_HANDLERS + DELEGATED_HANDLERS
+
+# What each tool does to the collector's data, as MCP tool annotations, so a client can tell the
+# reads from the writes before calling one (and ask the person first, or refuse, for a write).
+# Every tool talks only to GrooveMap's own Catalog API, a closed domain, so none is open-world.
+# `nlq_query` is a POST, but it only asks a question: it is a read.
+_READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
+    **{handler.__name__: _READ for handler in CATALOG_HANDLERS},
+    "get_consent": _READ,
+    # Appends one event per call; it never changes or removes what is already recorded, and a
+    # repeated call records a second event.
+    "record_recommendation_outcome": ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False),
+    # Overwrites the collector's decision for one purpose (a revocation undoes a grant), and
+    # setting the same decision twice changes nothing the second time.
+    "set_consent": ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False),
+}

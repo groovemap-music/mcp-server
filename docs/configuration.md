@@ -11,7 +11,7 @@ The server has two application settings:
 and it adds an authorization header only to the delegated routes — every catalog route is
 still requested with no credential at all, so the server and its Catalog API connection
 belong inside a trusted deployment boundary either way. With
-`GROOVEMAP_CATALOG_APP_TOKEN` unset the delegated tools decline rather than calling the API.
+`GROOVEMAP_CATALOG_APP_TOKEN` unset the server does not offer the delegated tools.
 See [transports and security](security.md).
 
 ## Delegated app token
@@ -23,8 +23,11 @@ one. `app_lifespan` reads it once at startup; no tool accepts it as an argument,
 reach the environment, and it appears in no input schema.
 
 Delegation is opt-in. With the variable unset the server still starts, the thirteen catalog
-tools behave exactly as they always have, and the three delegated tools return
-`{"error": "delegation not configured", ...}` without making a request.
+tools behave exactly as they always have, and the three delegated tools are not offered:
+`tools/list` returns the catalog tools only. Setting the token adds two writes to what an
+assistant can do, recording recommendation outcomes and granting or revoking consent. A
+consent grant still needs the collector's own confirmation through the MCP client (see the
+[tool reference](tools.md#delegated-tools)).
 
 ### Minting the token
 

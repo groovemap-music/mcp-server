@@ -1,7 +1,8 @@
 # MCP tool reference
 
-The server exports exactly sixteen tools: thirteen that read the catalog and three that act for
-the collector. The MCP SDK derives the input schemas from the typed handlers in
+The server has sixteen tools: thirteen that read the catalog and three that act for the
+collector. It offers the three only when `GROOVEMAP_CATALOG_APP_TOKEN` is set; without it,
+`tools/list` returns the thirteen catalog tools alone. The MCP SDK derives the input schemas from the typed handlers in
 `mcp_server.tool_routing`; injected `ctx` is never exposed as an input, and neither is the
 delegated app token. All data operations use the promoted Catalog API v1
 [route contract](../contracts/catalog-api/mcp-server/v1/routes.json), whose
@@ -30,9 +31,10 @@ revision and digest.
 
 These three act for the collector, so each one carries the delegated app token described in
 [transports and security](security.md#catalog-api-authentication-boundary). With
-`GROOVEMAP_CATALOG_APP_TOKEN` unset they return `{"error": "delegation not configured", ...}`
-as an error result without making a request, so an unconfigured deployment never reaches the API with an
-unauthenticated write.
+`GROOVEMAP_CATALOG_APP_TOKEN` unset the server withdraws them at startup, before it answers any
+request, so a client never sees them. The handlers still refuse with
+`{"error": "delegation not configured", ...}` and make no request if they are reached some other
+way, so an unconfigured deployment never reaches the API with an unauthenticated write.
 
 | MCP tool | Required schema fields | Optional schema fields and defaults | Catalog API operation |
 | --- | --- | --- | --- |
@@ -48,6 +50,20 @@ unauthenticated write.
   which is reported as not granted rather than omitted.
 - `set_consent` is idempotent in both directions; the response's `changed` field says whether
   this call was the one that moved the decision.
+- A `set_consent` grant (`granted: true`) is confirmed with the collector before anything is
+  sent. The request to grant can come from text the assistant read, such as a catalog entry or
+  an NLQ answer, rather than from the collector, so the server asks the collector through the
+  client with MCP form elicitation: "An assistant is asking to grant GrooveMap consent for
+  '<purpose>' on your account", answered with a boolean `grant`. Only an accepted `grant: true`
+  sends the `PUT`. A decline, a cancel or `grant: false` returns
+  `consent not granted: the collector did not confirm it` and changes nothing. A client that
+  has not declared form elicitation gets
+  `consent not granted: this client cannot ask the collector to confirm it`, also with nothing
+  sent. A revocation (`granted: false`) is not asked about. The SDK sends the question in the
+  form the negotiated protocol uses: an `elicitation/create` request during the call before
+  `2026-07-28`, and an `InputRequiredResult` the client answers and retries from `2026-07-28`.
+- `record_recommendation_outcome` refuses an `impression_id` or `item_id` that is empty or only
+  whitespace (`Invalid impression_id: must not be empty`) and records nothing.
 - Erasure and export have promoted routes but no tool. They are session-only rights, and a
   delegated credential must not be able to exercise either.
 
@@ -105,6 +121,14 @@ unauthenticated write.
   content decoding). A longer reply is abandoned, and the tool returns
   `{"error": "API response exceeded the 1,048,576-byte limit", ...}` instead of any part of
   it. The largest promoted replies, such as the whole genre tree, are tens of kilobytes.
+- Every tool carries MCP tool annotations. The thirteen catalog tools and `get_consent` set
+  `readOnlyHint: true`. `set_consent` is a write that replaces the previous decision
+  (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`).
+  `record_recommendation_outcome` is a write that only appends (`readOnlyHint: false`,
+  `destructiveHint: false`, `idempotentHint: false`: each call records another event). All
+  sixteen set `openWorldHint: false`, because they reach only GrooveMap's own Catalog API.
+  Annotations are hints a client may use to ask before a write; the server does not depend
+  on them, and confirms consent grants itself.
 - A result is sent once: as JSON text in the tool result's `content`. Tools publish no output
   schema and send no `structuredContent` copy of the same payload.
 - Every failure, from a refused argument to a Catalog API outage, is an MCP error result;
