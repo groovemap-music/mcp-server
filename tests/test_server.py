@@ -453,6 +453,30 @@ class TestGetGenreDetails:
 
         assert "error" in result
 
+    @pytest.mark.asyncio
+    async def test_a_name_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx):
+        """The contracted `{node_id}` segment cannot carry `/`: say so instead of a false 404."""
+        from mcp_server.server import get_genre_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+
+        result = await get_genre_details(genre_name="Funk / Soul", ctx=mock_context)
+
+        assert result["error"].startswith("Unsupported genre_name: a value containing '/' cannot be looked up yet")
+        assert "/api/node/{node_id}" in result["detail"]
+        app_ctx.client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "segment"), [(".", "%2E"), ("..", "%2E%2E"), ("Vol. 1", "Vol.%201")])
+    async def test_a_dot_only_name_keeps_its_segment(self, mock_context, app_ctx, name, segment):
+        from mcp_server.server import get_genre_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        await get_genre_details(genre_name=name, ctx=mock_context)
+
+        assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
+
 
 class TestGetStyleDetails:
     @pytest.mark.asyncio
@@ -475,6 +499,30 @@ class TestGetStyleDetails:
         result = await get_style_details(style_name="Nonexistent", ctx=mock_context)
 
         assert "error" in result
+
+    @pytest.mark.asyncio
+    async def test_a_name_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx):
+        """The contracted `{node_id}` segment cannot carry `/`: say so instead of a false 404."""
+        from mcp_server.server import get_style_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+
+        result = await get_style_details(style_name="Funk / Soul", ctx=mock_context)
+
+        assert result["error"].startswith("Unsupported style_name: a value containing '/' cannot be looked up yet")
+        assert "/api/node/{node_id}" in result["detail"]
+        app_ctx.client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "segment"), [(".", "%2E"), ("..", "%2E%2E"), ("Vol. 1", "Vol.%201")])
+    async def test_a_dot_only_name_keeps_its_segment(self, mock_context, app_ctx, name, segment):
+        from mcp_server.server import get_style_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        await get_style_details(style_name=name, ctx=mock_context)
+
+        assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
 
 
 # ---------------------------------------------------------------------------
@@ -760,9 +808,24 @@ class TestLookupRelease:
 
         app_ctx.client.get = AsyncMock(return_value=_mock_response({"releases": []}))
 
-        await lookup_release(provider="matrix", value="A1/B1 side", ctx=mock_context)
+        await lookup_release(provider="matrix", value="A1 B1 side #2?", ctx=mock_context)
 
-        assert app_ctx.client.get.call_args.args[0] == "http://test-api:8004/api/lookup/matrix/A1%2FB1%20side"
+        assert app_ctx.client.get.call_args.args[0] == "http://test-api:8004/api/lookup/matrix/A1%20B1%20side%20%232%3F"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", ["ABC 123/45", "A1/B1 side", "/"])
+    async def test_a_value_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx, value):
+        """The contracted `{value}` segment cannot carry `/`: say so instead of a false 404."""
+        from mcp_server.server import lookup_release
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+
+        result = await lookup_release(provider="catalog_number", value=value, ctx=mock_context)
+
+        assert result["error"].startswith("Unsupported value: a value containing '/' cannot be looked up yet")
+        assert "not a 'not found' answer" in result["detail"]
+        assert "404" not in result["error"]
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_not_found(self, mock_context, app_ctx):
