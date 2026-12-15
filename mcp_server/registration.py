@@ -7,5 +7,10 @@ from mcp_server.tool_routing import TOOL_HANDLERS
 
 
 def register_tools(server: MCPServer) -> tuple[ToolHandler, ...]:
-    """Register all tools in their stable public order and return the wrappers."""
-    return tuple(server.tool(name=handler.__name__)(instrumented(handler.__name__)(handler)) for handler in TOOL_HANDLERS)
+    """Register all tools in their stable public order and return the wrappers.
+
+    Each tool is registered unstructured: its result goes out once, as JSON text in
+    `content`. Every handler returns a free-form `dict`, so a structured copy would carry no
+    schema beyond "an object" and would only send the same payload a second time.
+    """
+    return tuple(server.tool(name=handler.__name__, structured_output=False)(instrumented(handler.__name__)(handler)) for handler in TOOL_HANDLERS)

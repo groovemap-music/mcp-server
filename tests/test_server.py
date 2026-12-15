@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from tests.conftest import json_response, verb_backed_client
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -21,7 +23,7 @@ def app_ctx():
     """Create an AppContext with a mocked httpx client."""
     from mcp_server.server import AppContext
 
-    client = MagicMock(spec=httpx.AsyncClient)
+    client = verb_backed_client()
     return AppContext(client=client, base_url="http://test-api:8004")
 
 
@@ -30,7 +32,7 @@ def delegated_ctx():
     """Create an AppContext that has a delegated app token configured."""
     from mcp_server.server import AppContext
 
-    client = MagicMock(spec=httpx.AsyncClient)
+    client = verb_backed_client()
     return AppContext(client=client, base_url="http://test-api:8004", app_token="app-token-value")
 
 
@@ -52,10 +54,7 @@ def delegated_context(delegated_ctx):
 
 def _mock_response(json_data: dict, status_code: int = 200) -> httpx.Response:
     """Build a mock httpx.Response with the given JSON body."""
-    resp = MagicMock(spec=httpx.Response)
-    resp.json.return_value = json_data
-    resp.status_code = status_code
-    return resp
+    return json_response(json_data, status_code)
 
 
 # ---------------------------------------------------------------------------
@@ -591,8 +590,10 @@ class TestFindPath:
 
         result = await find_path(from_name="Nobody", from_type="artist", to_name="Y", to_type="artist", ctx=mock_context)
 
-        assert "error" in result
-        assert "not found" in result["error"]
+        # A real 404 reply raises in raise_for_status, so today the producer's own text is
+        # replaced by the status (gm-mcp-server-uk1 carries it through). The old mock never
+        # raised, which is why this used to see the body.
+        assert result["error"] == "API returned HTTP 404"
 
     @pytest.mark.asyncio
     async def test_max_depth_above_api_ceiling_is_clamped_to_10(self, mock_context, app_ctx):
