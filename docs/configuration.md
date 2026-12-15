@@ -11,11 +11,22 @@ Streamable HTTP adds four listener settings, described under
 [Streamable HTTP bind](#streamable-http-bind).
 
 `app_lifespan` reads both once at startup. The server reads no other credential variable,
-and it adds an authorization header only to the delegated routes — every catalog route is
+and it adds an authorization header only to the delegated routes and to `/api/nlq/query` — every other catalog route is
 still requested with no credential at all, so the server and its Catalog API connection
 belong inside a trusted deployment boundary either way. With
 `GROOVEMAP_CATALOG_APP_TOKEN` unset the server does not offer the delegated tools.
 See [transports and security](security.md).
+
+## Natural language questions
+
+Catalog API answers a question from its public cache for anyone, but runs a new one only for a
+caller whose app token has the `nlq:query` scope; each such question counts against the token
+owner's daily allowance and a global daily budget. `nlq_query` sends `GROOVEMAP_CATALOG_APP_TOKEN`
+on `/api/nlq/query`, so that token needs the `nlq:query` scope (in addition to the delegated
+scopes, if the delegated tools are used). With no token, or one without the scope, only cached
+questions are answered and the tool reports `sign-in required`. A daily allowance or budget
+refusal is reported as `daily question limit reached`, with `retry_after_seconds` when Catalog
+API gives one. Questions are limited to 500 characters.
 
 ## Delegated app token
 

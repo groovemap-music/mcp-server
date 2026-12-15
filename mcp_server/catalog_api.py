@@ -20,6 +20,11 @@ logger = structlog.get_logger("mcp_server.server")
 # literals does not read it as a route this adapter calls.
 _DELEGATED_ROUTES = re.compile(r"^/api/(activity/events|user/consent(/[^/]+)?)$")
 
+# The natural language route. Catalog API runs an uncached question only for a caller holding an
+# app token with the `nlq:query` scope, counted against the token owner's daily allowance and the
+# global daily budget. Without a token the route still answers from the public cache.
+_NLQ_ROUTE = "/api/nlq/query"
+
 # The error a delegated tool returns instead of calling the API when no token is configured.
 DELEGATION_NOT_CONFIGURED = "delegation not configured"
 
@@ -109,12 +114,12 @@ def delegation_error(app: AppContext) -> dict[str, Any] | None:
 
 
 def _auth(app: AppContext, path: str) -> dict[str, Any]:
-    """Return the request keywords carrying the bearer header, for a delegated route only.
+    """Return the request keywords carrying the bearer header, for a delegated route or the NLQ route.
 
     A public route gets an empty mapping, so its request goes out exactly as it did before
     delegation existed.
     """
-    if app.app_token and _DELEGATED_ROUTES.fullmatch(path):
+    if app.app_token and (_DELEGATED_ROUTES.fullmatch(path) or path == _NLQ_ROUTE):
         return {"headers": {"Authorization": f"Bearer {app.app_token}"}}
     return {}
 
@@ -220,8 +225,38 @@ async def _status_error(response: httpx.Response, route: str) -> dict[str, Any]:
         except httpx.HTTPError, ResponseTooLargeError:
             reason = None
     logger.error("API HTTP error", route=route, status=status, reason=reason)
+    if route == _NLQ_ROUTE and status in (401, 429):
+        return _nlq_refusal(response, route, status, reason)
     message = f"API returned HTTP {status}"
     return {"error": f"{message}: {reason}" if reason else message, "status": status, "route": route}
+
+
+NLQ_SIGN_IN_REQUIRED = "sign-in required"
+NLQ_DAILY_LIMIT = "daily question limit reached"
+
+
+def _nlq_refusal(response: httpx.Response, route: str, status: int, reason: str | None) -> dict[str, Any]:
+    """Name why Catalog API refused a natural language question, and what the operator can do.
+
+    A 401 means the question was not cached and the request carried no accepted credential
+    (no app token configured, or a token that is revoked or lacks the `nlq:query` scope). A 429 is a daily allowance or the global
+    daily budget; `Retry-After` says how long until it resets.
+    """
+    if status == 401:
+        return {
+            "error": f"{NLQ_SIGN_IN_REQUIRED}: Catalog API answers a new natural language question only for an app token with the nlq:query scope",
+            "detail": (
+                "Set GROOVEMAP_CATALOG_APP_TOKEN to an app token that has the nlq:query scope in the server's "
+                "environment and restart the server. Questions already answered in the public cache work without one."
+            ),
+            "status": status,
+            "route": route,
+        }
+    result: dict[str, Any] = {"error": f"{NLQ_DAILY_LIMIT}: {reason}" if reason else NLQ_DAILY_LIMIT, "status": status, "route": route}
+    retry_after = response.headers.get("retry-after", "")
+    if retry_after.isdigit():
+        result["retry_after_seconds"] = int(retry_after)
+    return result
 
 
 def _timeout_cause(app: AppContext, exc: httpx.TimeoutException) -> str:

@@ -111,7 +111,7 @@ class TestArgumentCaps:
     @pytest.mark.parametrize(
         ("call", "error"),
         [
-            (lambda ctx: nlq_query(ctx=ctx, query="q" * 1_000_000), "query is too long: 1,000,000 characters; nlq_query accepts at most 2,000"),
+            (lambda ctx: nlq_query(ctx=ctx, query="q" * 1_000_000), "query is too long: 1,000,000 characters; nlq_query accepts at most 500"),
             (
                 lambda ctx: get_style_details(ctx=ctx, style_name="s" * 50_000),
                 "style_name is too long: 50,000 characters; get_style_details accepts at most 500",
@@ -140,11 +140,11 @@ class TestArgumentCaps:
     async def test_values_at_their_cap_are_sent_unchanged(self) -> None:
         ctx, seen = _context(lambda _request: httpx.Response(200, json={"answer": "ok"}))
 
-        assert await nlq_query(ctx=ctx, query="q" * 2_000) == {"answer": "ok"}
+        assert await nlq_query(ctx=ctx, query="q" * 500) == {"answer": "ok"}
         assert await get_style_details(ctx=ctx, style_name="s" * 500) == {"answer": "ok"}
         assert await get_artist_details(ctx=ctx, artist_id="1" * 19) == {"answer": "ok"}
 
-        assert json.loads(seen[0].content) == {"query": "q" * 2_000}
+        assert json.loads(seen[0].content) == {"query": "q" * 500}
         assert seen[1].url.path == "/api/node/" + "s" * 500
         assert seen[2].url.path == "/api/node/" + "1" * 19
 
