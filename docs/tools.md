@@ -65,11 +65,20 @@ unauthenticated write.
   depth is clamped to 1–10.
 - Artist, label, and release identifiers must be numeric strings.
 - Genre and style names are URL-encoded before they become route segments, as is
-  `set_consent`'s `purpose`.
+  `set_consent`'s `purpose`. A segment made only of dots (`.` or `..`) has its dots
+  percent-encoded too, so URL normalization cannot remove it before the request is sent.
 - `lookup_release`'s `provider` is matched against `barcode`, `catalog_number`, and `matrix`
   before any request; `value` is URL-encoded before it becomes a route segment. Both a value
   no alias carries and one whose alias points at no loaded release are returned by the
   producer as the same "no release found" error.
+- A genre name, style name, or lookup `value` that contains `/` (for example the genre
+  `Funk / Soul`, or the catalogue number `ABC 123/45`) is refused before any request, with an
+  `Unsupported ...` error that says the value cannot be looked up yet. The promoted contract
+  declares `/api/node/{node_id}` and `/api/lookup/{provider}/{value}` as single path segments,
+  and the server decodes `%2F` back to `/` before routing, so the request would get a 404 that
+  reads exactly like a real miss. The refusal stays until the producer carries these values
+  where a slash survives and that route is promoted here. `get_trends` and `find_path` send
+  names as query parameters and are not affected.
 - `record_recommendation_outcome`'s `outcome` is matched case-insensitively against `opened`,
   `saved`, `dismissed`, and `hidden`, and `set_consent`'s `purpose` is matched exactly against
   the published consent vocabulary (`product_analytics` and `model_training`). Both are checked before the

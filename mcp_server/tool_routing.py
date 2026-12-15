@@ -39,6 +39,33 @@ def _validate_numeric_id(value: str, name: str) -> dict[str, Any] | None:
     return None
 
 
+def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple[None, dict[str, Any]]:
+    """Encode a free-text value as one Catalog API route segment, or refuse it.
+
+    The promoted contract declares the producer's `{value}` and `{node_id}` as plain
+    segments. The server decodes `%2F` back to `/` before routing, so a value holding a slash
+    no longer fits one segment and the route answers 404 — the same reply as a real miss.
+    Until the producer carries these values where a slash survives (a `:path` segment or a
+    query parameter) and that is promoted here, such a value is refused before any request,
+    with an error that says why instead of a false "not found".
+
+    A segment that is only dots would be removed by URL dot-segment normalization before it
+    left the client, so its dots are percent-encoded; the server decodes them back.
+    """
+    if "/" in value:
+        return None, {
+            "error": f"Unsupported {name}: a value containing '/' cannot be looked up yet (got {value!r})",
+            "detail": (
+                f"The Catalog API route {route} takes {name} as a single path segment, and a '/' cannot travel in one, "
+                "so no request was sent. This is not a 'not found' answer: the catalog may well hold this value."
+            ),
+        }
+    segment = url_quote(value, safe="")
+    if segment.strip(".") == "":
+        segment = segment.replace(".", "%2E")
+    return segment, None
+
+
 async def search(
     ctx: Context[AppContext, Any],
     query: str,
@@ -169,9 +196,15 @@ async def get_genre_details(
     Returns the genre name and the number of artists associated with it.
 
     Args:
-        genre_name: Exact genre name (e.g. "Jazz", "Electronic", "Rock").
+        genre_name: Exact genre name (e.g. "Jazz", "Electronic", "Rock"). A name containing
+            "/" (such as "Funk / Soul") cannot be sent to the Catalog API route yet and returns
+            an error saying so, not a "not found"; 'get_trends' and 'find_path' take names as
+            query parameters and do accept it.
     """
-    return await api_get(app_context(ctx), f"/api/node/{url_quote(genre_name, safe='')}", {"type": "genre"})
+    segment, error = _path_segment(genre_name, "genre_name", "/api/node/{node_id}")
+    if error:
+        return error
+    return await api_get(app_context(ctx), f"/api/node/{segment}", {"type": "genre"})
 
 
 async def get_style_details(
@@ -183,9 +216,15 @@ async def get_style_details(
     Returns the style name and the number of artists associated with it.
 
     Args:
-        style_name: Exact style name (e.g. "Acid Jazz", "Ambient", "Punk").
+        style_name: Exact style name (e.g. "Acid Jazz", "Ambient", "Punk"). A name containing
+            "/" cannot be sent to the Catalog API route yet and returns an error saying so, not
+            a "not found"; 'get_trends' and 'find_path' take names as query parameters and do
+            accept it.
     """
-    return await api_get(app_context(ctx), f"/api/node/{url_quote(style_name, safe='')}", {"type": "style"})
+    segment, error = _path_segment(style_name, "style_name", "/api/node/{node_id}")
+    if error:
+        return error
+    return await api_get(app_context(ctx), f"/api/node/{segment}", {"type": "style"})
 
 
 async def find_path(
@@ -321,11 +360,16 @@ async def lookup_release(
     Args:
         provider: The identifier namespace — one of {providers}.
         value: The identifier value as read off the release (barcode digits, catalogue
-            number, or matrix/runout inscription), exactly as given.
+            number, or matrix/runout inscription), exactly as given. A value containing "/"
+            cannot be sent to the Catalog API route yet and returns an error saying so, not a
+            "not found".
     """
     if provider not in _VALID_LOOKUP_PROVIDERS:
         return {"error": f"Invalid provider: {provider}. Must be one of: {', '.join(sorted(_VALID_LOOKUP_PROVIDERS))}"}
-    return await api_get(app_context(ctx), f"/api/lookup/{provider}/{url_quote(value, safe='')}")
+    segment, error = _path_segment(value, "value", "/api/lookup/{provider}/{value}")
+    if error:
+        return error
+    return await api_get(app_context(ctx), f"/api/lookup/{provider}/{segment}")
 
 
 lookup_release.__doc__ = (lookup_release.__doc__ or "").format(providers=", ".join(sorted(_VALID_LOOKUP_PROVIDERS)))
