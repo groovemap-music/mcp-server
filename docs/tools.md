@@ -31,7 +31,7 @@ revision and digest.
 These three act for the collector, so each one carries the delegated app token described in
 [transports and security](security.md#catalog-api-authentication-boundary). With
 `GROOVEMAP_CATALOG_APP_TOKEN` unset they return `{"error": "delegation not configured", ...}`
-without making a request, so an unconfigured deployment never reaches the API with an
+as an error result without making a request, so an unconfigured deployment never reaches the API with an
 unauthenticated write.
 
 | MCP tool | Required schema fields | Optional schema fields and defaults | Catalog API operation |
@@ -55,8 +55,9 @@ unauthenticated write.
 
 - Search types are limited to `artist`, `label`, `master`, and `release`; an empty `types`
   string selects all four. Result limits are clamped to 1–100. The producer rejects search
-  queries shorter than three characters; that constraint is not encoded in the MCP input
-  schema.
+  queries shorter than three characters with a 422; that constraint is not encoded in the
+  MCP input schema, and the producer's reason comes back in the error
+  (`API returned HTTP 422: q: String should have at least 3 characters`).
 - `search`'s optional `media` filter takes a list of family or medium ids from the ADR 0007
   canonical media taxonomy (the shared vocabulary for vinyl, tape, CD, and other formats) (see [Media filter and block](#media-filter-and-block)). An id the
   taxonomy does not define returns an error naming the unknown ids and the valid families,
@@ -70,7 +71,8 @@ unauthenticated write.
 - `lookup_release`'s `provider` is matched against `barcode`, `catalog_number`, and `matrix`
   before any request; `value` is URL-encoded before it becomes a route segment. Both a value
   no alias carries and one whose alias points at no loaded release are returned by the
-  producer as the same "no release found" error.
+  producer as the same "no release found" 404, and its text comes back in the error
+  (`API returned HTTP 404: No release found ...`).
 - A genre name, style name, or lookup `value` that contains `/` (for example the genre
   `Funk / Soul`, or the catalogue number `ABC 123/45`) is refused before any request, with an
   `Unsupported ...` error that says the value cannot be looked up yet. The promoted contract
@@ -105,8 +107,29 @@ unauthenticated write.
   it. The largest promoted replies, such as the whole genre tree, are tens of kilobytes.
 - A result is sent once: as JSON text in the tool result's `content`. Tools publish no output
   schema and send no `structuredContent` copy of the same payload.
-- Catalog API HTTP and transport failures become structured MCP error results instead of
-  direct database errors.
+- Every failure, from a refused argument to a Catalog API outage, is an MCP error result;
+  see [failure results](#failure-results).
+
+## Failure results
+
+A tool that fails sends a result with `isError` set, whose text content is a JSON object with
+an `error` string, so a client can tell a failure from data and an agent can read what to
+change. This covers argument refusals, `delegation not configured`, and every Catalog API
+failure; the same JSON text a success would carry is kept, without a prefix. Catalog API
+failures also name the request by `route`, its path without the configured `API_BASE_URL`
+(which may carry credentials and is never echoed):
+
+| Failure | `error` |
+| --- | --- |
+| A 4xx reply | `API returned HTTP <status>: <reason>`, where the reason is the producer's own `error` text, else its `detail` (a FastAPI validation list is rendered as `field: message`), cut to 500 characters. With no readable reason, `API returned HTTP <status>`. A `status` field carries the code. |
+| A 5xx or other non-2xx reply | `API returned HTTP <status>`, with `status`. The body is not forwarded: it describes the producer's internals, not the request. |
+| A timeout | `API request timed out: <cause>`, for example `the Catalog API sent no reply within 30 seconds` or `could not connect to the Catalog API within 30 seconds`. |
+| A reply that is not JSON, such as a gateway's HTML page | `API returned a reply that is not JSON (<media type>)`. |
+| A reply over 1 MiB | `API response exceeded the 1,048,576-byte limit`, with a `detail`. |
+| Any other request failure, such as a refused connection | `API request failed: <reason>`, with any occurrence of the base URL masked as `<API_BASE_URL>`. |
+
+`find_path`'s "not found" and "No path found between the specified entities" answers come from
+the shared path policy as `{"error": ...}` and are error results too.
 
 ## Media filter and block
 

@@ -60,7 +60,7 @@ class TestResponseLimit:
 
         result = await get_genre_tree(ctx=ctx)
 
-        assert set(result) == {"error", "detail", "url"}
+        assert set(result) == {"error", "detail", "route"}
         assert result["error"] == f"API response exceeded the {MAX_RESPONSE_BYTES:,}-byte limit"
         assert "genres" not in result
 
@@ -207,5 +207,6 @@ class TestResultSentOnce:
 
         assert result.structured_content is None
         text = result.content[0].text
+        assert result.is_error is True
         assert len(text) < 1_000
         assert json.loads(text)["error"] == f"API response exceeded the {MAX_RESPONSE_BYTES:,}-byte limit"

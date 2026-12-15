@@ -28,7 +28,9 @@ flowchart LR
    semantics, and persistence policy.
 4. The server streams the Catalog API reply, reads at most 1 MiB of it, and returns the JSON
    result once, as the text content of the MCP tool result (no `structuredContent` copy).
-   A longer reply, and transport and upstream failures, are returned as error objects.
+   A longer reply, a refused argument, and transport and upstream failures are returned as
+   `{"error": ...}` objects in a tool result whose `isError` is set (see
+   [failure results](tools.md#failure-results)).
 
 The promoted contract under [`contracts/catalog-api/mcp-server/v1`](../contracts/catalog-api/mcp-server/v1)
 is the compatibility boundary. [`routes.json`](../contracts/catalog-api/mcp-server/v1/routes.json)
@@ -47,8 +49,9 @@ exported MCP names and input schemas.
   re-exports the established public entry points.
 - `mcp_server.transport` parses the supported CLI flags and dispatches the selected MCP
   SDK transport, preserving `stdio` as the fallback.
-- `mcp_server.registration` binds the stable ordered handler set to MCP and applies
-  tool-level instrumentation.
+- `mcp_server.registration` binds the stable ordered handler set to MCP, applies
+  tool-level instrumentation, and sends a handler's `{"error": ...}` result as an MCP error
+  result (`isError` set).
 - `mcp_server.tool_routing` owns tool descriptions, argument validation, and route choice.
 - `mcp_server.catalog_api` owns Catalog API request/response adaptation, HTTP error
   mapping, and the one place that decides whether a request carries the delegated app

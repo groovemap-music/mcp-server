@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 import structlog
@@ -27,6 +28,52 @@ DELEGATION_NOT_CONFIGURED = "delegation not configured"
 # media and company blocks) are tens of kilobytes, so 1 MiB is ample headroom while keeping a
 # runaway reply out of memory and out of an agent's context window.
 MAX_RESPONSE_BYTES = 1_048_576
+
+
+# A query parameter whose name looks like it carries a credential. Its value is masked
+# wherever the configured base URL is logged.
+_SECRET_PARAM = re.compile(r"token|key|secret|passw|auth|sig|credential", re.IGNORECASE)
+
+# What a masked credential reads as.
+REDACTED = "***"
+
+# What the configured base URL reads as when it is masked out of exception text.
+BASE_URL_PLACEHOLDER = "<API_BASE_URL>"
+
+
+def redact_url(url: str) -> str:
+    """Return `url` with credentials masked, for logging the configured Catalog API base URL.
+
+    `API_BASE_URL` may carry `user:password@` userinfo or a token query parameter, and
+    neither belongs in a log. The username and password are each replaced by `***`, as is
+    the value of any query parameter whose name looks like a credential (`token`, `api_key`,
+    `secret`, `password`, `auth`, `sig`, ...). Scheme, host, port, and path are kept so an
+    operator can still see where the server is pointed. A value that does not parse as a URL
+    is not echoed at all.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return "<unparseable URL>"
+    netloc = parts.netloc
+    if parts.username is not None or parts.password is not None:
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        userinfo = REDACTED if parts.password is None else f"{REDACTED}:{REDACTED}"
+        netloc = f"{userinfo}@{host}" + (f":{port}" if port is not None else "")
+    query = parts.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        if any(_SECRET_PARAM.search(name) for name, _ in pairs):
+            query = urlencode([(name, REDACTED if _SECRET_PARAM.search(name) else value) for name, value in pairs], safe="*")
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def _mask_base_url(text: str, app: AppContext) -> str:
+    """Return `text` with every occurrence of the configured base URL replaced by a placeholder."""
+    return text.replace(app.base_url, BASE_URL_PLACEHOLDER) if app.base_url else text
 
 
 @dataclass
@@ -98,38 +145,144 @@ async def _read_bounded(response: httpx.Response, limit: int) -> bytes:
     return bytes(body)
 
 
+# The most of the producer's own error text a 4xx failure carries back to the agent, in
+# characters. FastAPI validation errors and the producer's `{"error": ...}` replies are a
+# sentence or two; the cap keeps a pathological reply from flooding an agent's context.
+MAX_REASON_CHARS = 500
+
+# The most this server reads of a failed reply while looking for that text. An error reply is
+# a few hundred bytes; one larger than this is reported by its status alone.
+MAX_ERROR_BODY_BYTES = 65_536
+
+# What each httpx timeout means, in words an agent can act on, and the `httpx.Timeout` field
+# that sets its limit.
+_TIMEOUT_CAUSES: tuple[tuple[type[httpx.TimeoutException], str, str], ...] = (
+    (httpx.ConnectTimeout, "connect", "could not connect to the Catalog API"),
+    (httpx.ReadTimeout, "read", "the Catalog API sent no reply"),
+    (httpx.WriteTimeout, "write", "the request could not be sent to the Catalog API"),
+    (httpx.PoolTimeout, "pool", "no connection to the Catalog API became free"),
+)
+
+
+def _cap(text: str, limit: int) -> str:
+    """Return `text` cut to at most `limit` characters, marking a cut with an ellipsis."""
+    return text if len(text) <= limit else f"{text[: limit - 1]}…"
+
+
+def _reason_text(value: object) -> str | None:
+    """Turn one `error` or `detail` value from a producer reply into plain text, if it has any.
+
+    A string is used as it is. A list is FastAPI's validation-error shape
+    (`[{"loc": ["query", "q"], "msg": "..."}]`), rendered as `q: ...` per entry.
+    """
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict) and isinstance(item.get("msg"), str):
+                loc = item.get("loc")
+                field = loc[-1] if isinstance(loc, list) and loc else None
+                parts.append(f"{field}: {item['msg']}" if field is not None else item["msg"])
+        return "; ".join(parts) or None
+    return None
+
+
+def _producer_reason(body: bytes) -> str | None:
+    """Return the producer's own `error` (else `detail`) text from a failed reply, length-capped."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    for key in ("error", "detail"):
+        if reason := _reason_text(data.get(key)):
+            return _cap(reason, MAX_REASON_CHARS)
+    return None
+
+
+async def _status_error(response: httpx.Response, route: str) -> dict[str, Any]:
+    """Map a non-2xx reply to an error naming the status and, for a 4xx, the producer's reason.
+
+    A 4xx is the caller's request being refused (a missing artist, a query too short), so the
+    producer's text is what tells the agent what to change. A 5xx body is the producer's
+    internal state and is not forwarded. Reading the reason is best-effort: a body that cannot
+    be read, or is too large, leaves the status on its own.
+    """
+    status = response.status_code
+    reason = None
+    if 400 <= status < 500:
+        try:
+            reason = _producer_reason(await _read_bounded(response, MAX_ERROR_BODY_BYTES))
+        except httpx.HTTPError, ResponseTooLargeError:
+            reason = None
+    logger.error("API HTTP error", route=route, status=status, reason=reason)
+    message = f"API returned HTTP {status}"
+    return {"error": f"{message}: {reason}" if reason else message, "status": status, "route": route}
+
+
+def _timeout_cause(app: AppContext, exc: httpx.TimeoutException) -> str:
+    """Say which part of the request ran out of time, and the limit when the client knows it."""
+    for kind, field, cause in _TIMEOUT_CAUSES:
+        if isinstance(exc, kind):
+            timeout = app.client.timeout
+            seconds = getattr(timeout, field, None) if isinstance(timeout, httpx.Timeout) else None
+            return f"{cause} within {seconds:g} seconds" if isinstance(seconds, int | float) else cause
+    return "the Catalog API did not answer in time"
+
+
 async def _call(app: AppContext, method: str, path: str, **request: Any) -> dict[str, Any]:
-    """Send one promoted Catalog API request and preserve the established JSON/error mapping.
+    """Send one promoted Catalog API request and map its reply or failure to a tool result.
 
     Each verb helper passes its own request keywords, and the per-route authorization
     decision is made in exactly one place. The reply is streamed and read only up to
     `MAX_RESPONSE_BYTES`; a longer one is abandoned with an error naming the limit, so an
-    oversized reply is never held in memory or forwarded to the client. HTTP-status failures
-    report only the URL and status. Other failures preserve the exception representation in
-    logs and its message in the response; this boundary does not sanitize those messages.
+    oversized reply is never held in memory or forwarded to the client.
+
+    Every failure is a mapping whose `error` says what went wrong in words an agent can act
+    on: the HTTP status with the producer's own reason for a 4xx, the stage that ran out of
+    time for a timeout, the content type of a reply that is not JSON. It names the request
+    by its `route` (the path, without the configured base URL, which may carry credentials),
+    and the MCP registration marks it as an error result.
     """
     url = f"{app.base_url}{path}"
     try:
         async with app.client.stream(method, url, **request, **_auth(app, path)) as response:
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError:
+                return await _status_error(response, path)
             body = await _read_bounded(response, MAX_RESPONSE_BYTES)
-        return json.loads(body)  # type: ignore[no-any-return]
-    except httpx.HTTPStatusError as exc:
-        logger.error("API HTTP error", url=url, status=exc.response.status_code)
-        return {"error": f"API returned HTTP {exc.response.status_code}", "url": url}
+            content_type = response.headers.get("content-type", "")
+        try:
+            return json.loads(body)  # type: ignore[no-any-return]
+        except ValueError:
+            media_type = _cap(content_type.split(";", 1)[0].strip(), 100) or "no content type"
+            logger.error("API reply was not JSON", route=path, content_type=media_type)
+            return {"error": f"API returned a reply that is not JSON ({media_type})", "route": path}
     except ResponseTooLargeError as exc:
-        logger.error("API response too large", url=url, limit_bytes=exc.limit)
+        logger.error("API response too large", route=path, limit_bytes=exc.limit)
         return {
             "error": f"API response exceeded the {exc.limit:,}-byte limit",
             "detail": (
                 f"The Catalog API reply was larger than the {exc.limit:,} bytes this server reads from one request, "
                 "so it was abandoned and nothing from it was returned. Narrow the request if the tool allows it."
             ),
-            "url": url,
+            "route": path,
         }
+    except httpx.TimeoutException as exc:
+        logger.error("API request timed out", route=path, error=_mask_base_url(repr(exc), app))
+        return {"error": f"API request timed out: {_timeout_cause(app, exc)}", "route": path}
     except Exception as exc:
-        logger.error("API request failed", url=url, error=repr(exc))
-        return {"error": f"API request failed: {exc}", "url": url}
+        # An exception's text is not ours to vouch for, so the configured base URL, which may
+        # carry credentials, is masked in what is logged and returned in case a client library
+        # quotes the request URL back.
+        logger.error("API request failed", route=path, error=_mask_base_url(repr(exc), app))
+        message = _mask_base_url(str(exc).strip(), app) or type(exc).__name__
+        return {"error": f"API request failed: {message}", "route": path}
 
 
 async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
