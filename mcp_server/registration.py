@@ -1,14 +1,16 @@
 """Bind tool-routing policy to an MCP server instance."""
 
 import json
+from contextlib import suppress
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
 from mcp.server import MCPServer  # noqa: TC002 -- keeping this tiny boundary concrete is clearer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
 from mcp_server.telemetry import ToolHandler, instrumented, is_error_result
-from mcp_server.tool_routing import TOOL_HANDLERS
+from mcp_server.tool_routing import DELEGATED_HANDLERS, TOOL_ANNOTATIONS, TOOL_HANDLERS
 
 
 if TYPE_CHECKING:
@@ -44,12 +46,26 @@ def register_tools(server: MCPServer) -> tuple[ToolHandler, ...]:
     Each tool is registered unstructured: its result goes out once, as JSON text in
     `content`. Every handler returns a free-form `dict`, so a structured copy would carry no
     schema beyond "an object" and would only send the same payload a second time. A result
-    carrying an `error` key goes out with `isError` set (see `flag_errors`).
+    carrying an `error` key goes out with `isError` set (see `flag_errors`). Each tool carries
+    its MCP annotations from `TOOL_ANNOTATIONS`, which tell a client the reads from the writes.
 
     The returned handlers are the instrumented ones beneath that boundary, which still return
     the `{"error": ...}` mapping itself, so callers in Python can read it directly.
     """
     handlers = tuple(instrumented(handler.__name__)(handler) for handler in TOOL_HANDLERS)
     for handler in handlers:
-        server.tool(name=handler.__name__, structured_output=False)(flag_errors(handler))
+        server.tool(name=handler.__name__, annotations=TOOL_ANNOTATIONS[handler.__name__], structured_output=False)(flag_errors(handler))
     return handlers
+
+
+def withdraw_delegated_tools(server: MCPServer) -> None:
+    """Stop offering the delegated tools, for a deployment that has no delegated app token.
+
+    Without the token those tools can only refuse, so advertising them would only offer an
+    assistant writes (a consent grant, a recorded event) that the deployment never enabled.
+    The handlers keep their own `delegation not configured` refusal as a backstop. Removing a
+    tool that is already gone is not an error, so a second run of the lifespan is harmless.
+    """
+    for handler in DELEGATED_HANDLERS:
+        with suppress(ToolError):
+            server.remove_tool(handler.__name__)

@@ -41,9 +41,18 @@ path.
 The delegated half is `record_recommendation_outcome`, `get_consent`, and `set_consent`. They
 act for a collector, so they need a credential, and `GROOVEMAP_CATALOG_APP_TOKEN` is the only
 way to supply one: `app_lifespan` reads it once at startup, no tool accepts it as an argument,
-and no tool can reach the environment. With the variable unset those three tools return a
-`delegation not configured` error without making a request, which is the safe default — an
-operator opts a deployment into delegation rather than out of it. The bearer header goes only
+and no tool can reach the environment. With the variable unset the server does not offer
+those three tools at all (`app_lifespan` withdraws them before answering any request), and
+their handlers still return a `delegation not configured` error without making a request. That
+is the safe default: an operator opts a deployment into delegation rather than out of it.
+
+Catalog text and NLQ answers flow back into the same assistant that can call `set_consent`, so
+text planted in the catalog could ask the assistant to grant consent. The server does not rely
+on the assistant to refuse. It asks the collector to confirm each grant through MCP form
+elicitation and sends the grant only on an explicit yes. A client that cannot ask the collector
+cannot grant consent through this server. The tools' MCP annotations mark `set_consent` and
+`record_recommendation_outcome` as writes and every other tool as read-only, so a client can
+also ask before a write or refuse it. The bearer header goes only
 to the delegated routes, and the token is never logged, never echoed in an error, and never
 returned to the agent.
 

@@ -1061,6 +1061,15 @@ class TestGetConsent:
         app_ctx.client.get.assert_not_called()
 
 
+def _confirmed():
+    """The SDK's injected answer when the collector accepted a consent grant."""
+    from mcp.server.elicitation import AcceptedElicitation
+
+    from mcp_server.tool_routing import ConsentGrantConfirmation
+
+    return AcceptedElicitation(data=ConsentGrantConfirmation(grant=True))
+
+
 class TestSetConsent:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("purpose", ["product_analytics", "model_training"])
@@ -1070,7 +1079,7 @@ class TestSetConsent:
 
         delegated_ctx.client.put = AsyncMock(return_value=_mock_response({"purpose": purpose, "granted": granted, "changed": True}))
 
-        result = await set_consent(purpose=purpose, granted=granted, ctx=delegated_context)
+        result = await set_consent(purpose=purpose, granted=granted, ctx=delegated_context, confirmation=_confirmed())
 
         assert result == {"purpose": purpose, "granted": granted, "changed": True}
         assert delegated_ctx.client.put.call_args.args[0] == f"http://test-api:8004/api/user/consent/{purpose}"
