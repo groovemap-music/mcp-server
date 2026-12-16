@@ -97,8 +97,12 @@ license-check:
     uv run python scripts/check-license.py
     uv run pip-licenses --fail-on "GPL-2.0-only;GPL-3.0-only;AGPL-3.0-only"
 
+# Audit the exact locked set (every group) that CI installs and the image ships, not whatever an older
+# local .venv still holds. The git-sourced first-party libraries are not on PyPI, so they have no advisories to read.
 audit:
-    uv run pip-audit
+    mkdir -p .build
+    uv export --frozen --all-groups --no-emit-project --no-emit-package groovemap-runtime --no-emit-package groovemap-agent-tools --output-file .build/audit-requirements.txt >/dev/null
+    uv run pip-audit --strict --disable-pip --require-hashes --requirement .build/audit-requirements.txt
 
 bump-preview:
     uv run python scripts/check_bump_preview.py

@@ -61,6 +61,9 @@ require(
     'pin="$(cat .github/workflows/*.yml | sed -nE ',
     'exec python3 -I -B "$script" "$@"\n',
     "audit:\n",
+    # Audit the hashed lock export, so a stale local .venv can neither hide nor invent findings.
+    "uv export --frozen --all-groups --no-emit-project ",
+    "uv run pip-audit --strict --disable-pip --require-hashes --requirement .build/audit-requirements.txt\n",
     "image: prepare-image",
     "install-check: build",
     "license-check:\n",

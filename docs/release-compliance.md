@@ -24,7 +24,7 @@ flowchart TD
   dependency licenses, secret scans, publication hygiene, and version consistency. Publication
   hygiene runs the script fetched by `just setup` from the `reusable-ci.yml` revision that
   `ci.yml` pins, the same script CI runs.
-- `just audit` checks the locked Python environment for known vulnerabilities.
+- `just audit` checks every dependency pinned in `uv.lock`, read from a hashed export rather than the local virtual environment, for known vulnerabilities.
 - `just image` builds and inspects the repository-named non-root image with its exact source
   revision and MIT license metadata.
 - `just release-dry-run` creates the wheel, source archive, checksums, notices, SBOM, and
