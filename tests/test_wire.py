@@ -80,6 +80,7 @@ class Seen:
     query: dict[str, list[str]]
     authorization: str | None
     body: Any
+    probe: bool = False
 
 
 @dataclass
@@ -95,8 +96,13 @@ class Catalog:
             self.seen.clear()
 
     def requests(self) -> list[Seen]:
+        """The tool requests received, leaving out the adapter's own startup probe."""
         with self.lock:
-            return list(self.seen)
+            return [seen for seen in self.seen if not seen.probe]
+
+    def probes(self) -> list[Seen]:
+        with self.lock:
+            return [seen for seen in self.seen if seen.probe]
 
 
 def _invalid(location: str, name: str, message: str, kind: str) -> JSONResponse:
@@ -249,7 +255,14 @@ def _recorded(catalog: Catalog, handler: Callable[[Request], Awaitable[Response]
         query: dict[str, list[str]] = {}
         for name, value in request.query_params.multi_items():
             query.setdefault(name, []).append(value)
-        seen = Seen(request.method, request.scope["path"], query, request.headers.get("authorization"), json.loads(raw) if raw else None)
+        seen = Seen(
+            request.method,
+            request.scope["path"],
+            query,
+            request.headers.get("authorization"),
+            json.loads(raw) if raw else None,
+            "x-groovemap-startup-probe" in request.headers,
+        )
         with catalog.lock:
             catalog.seen.append(seen)
         return await handler(request)

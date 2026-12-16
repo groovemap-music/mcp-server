@@ -75,6 +75,10 @@ test:
 
 coverage: test
 
+# First-answer smoke test: initialize, then get_graph_stats, against API_BASE_URL.
+smoke:
+    uv run python scripts/smoke.py
+
 protocol-check:
     uv run pytest tests/test_mcp_tools_regression.py tests/test_contract.py tests/test_tool_safety.py
 
