@@ -43,7 +43,16 @@ def _producer() -> tuple[Starlette, list[str]]:
         received.append(request.url.path)
         return JSONResponse({"provider": request.path_params["provider"], "value": request.path_params["value"], "releases": []})
 
-    routes = [Route(OPERATIONS["node"]["path"], node), Route(OPERATIONS["lookup"]["path"], lookup)]
+    async def anywhere_else(request: Request) -> JSONResponse:
+        received.append(request.url.path)
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+
+    routes = [
+        Route(OPERATIONS["node"]["path"], node),
+        Route(OPERATIONS["lookup"]["path"], lookup),
+        # Records a request that a dropped or climbed segment sent to some other route.
+        Route("/{rest:path}", anywhere_else),
+    ]
     return Starlette(routes=routes), received
 
 
@@ -69,11 +78,12 @@ def _answer(tool: str, value: str) -> dict[str, Any]:
 
 
 TOOLS = ["get_genre_details", "get_style_details", "lookup_release"]
+ARGUMENT = {"get_genre_details": "genre_name", "get_style_details": "style_name", "lookup_release": "value"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool", TOOLS)
-@pytest.mark.parametrize("value", ["Funk Soul", "ABC 123-45", "R&B", "50%", "a\\b", "#1?", "Vol. 1", ".", ".."])
+@pytest.mark.parametrize("value", ["Funk Soul", "ABC 123-45", "R&B", "50%", "a\\b", "#1?", "Vol. 1", "...", ".5"])
 async def test_a_value_the_route_can_carry_arrives_intact(tool: str, value: str) -> None:
     app, received = _producer()
 
@@ -81,6 +91,37 @@ async def test_a_value_the_route_can_carry_arrives_intact(tool: str, value: str)
 
     assert result == _answer(tool, value)
     assert len(received) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("value", ["", "   ", ".", "..", " . "])
+async def test_an_empty_or_dot_segment_value_is_refused_and_nothing_is_sent(tool: str, value: str) -> None:
+    """An empty segment or a dot-segment names nothing and would reach another route: refuse it.
+
+    Unrefused, `..` went out as `GET /api?type=genre` (or `/api/lookup`), `.` as `/api/node`,
+    and an empty value as `/api/node/` (gm-mcp-server-gkr).
+    """
+    app, received = _producer()
+
+    result = await _call(tool, value, _context(app))
+
+    assert result["error"].startswith(f"Invalid {ARGUMENT[tool]}: ")
+    assert "no request was sent" in result["detail"]
+    assert received == []
+
+
+@pytest.mark.asyncio
+async def test_unrefused_dot_segments_leave_the_contracted_route() -> None:
+    """Why the refusal exists: built into the path, these values reach some other route."""
+    app, received = _producer()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://catalog-api") as client:
+        await client.get("/api/node/..", params={"type": "genre"})
+        await client.get("/api/node/.", params={"type": "genre"})
+        await client.get("/api/node/", params={"type": "genre"})
+        await client.get("/api/lookup/barcode/..")
+
+    assert received == ["/api", "/api/node", "/api/node/", "/api/lookup"]
 
 
 @pytest.mark.asyncio

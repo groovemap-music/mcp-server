@@ -82,8 +82,14 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   depth is clamped to 1–10.
 - Artist, label, and release identifiers must be numeric strings.
 - Genre and style names are URL-encoded before they become route segments, as is
-  `set_consent`'s `purpose`. A segment made only of dots (`.` or `..`) has its dots
-  percent-encoded too, so URL normalization cannot remove it before the request is sent.
+  `set_consent`'s `purpose`.
+- A genre name, style name, or lookup `value` that is empty, only whitespace, `.` or `..`
+  (ignoring surrounding whitespace) is refused before any request with
+  `Invalid <name>: must not be empty or blank` or `Invalid <name>: '..' is a path step, not a
+  name`. As a route segment such a value names nothing: an empty one leaves a trailing `/`, and
+  URL dot-segment normalization drops `.` or climbs one segment for `..`, so the request would
+  reach a different route (`get_genre_details("..")` would have asked `GET /api`). Longer runs
+  of dots, such as `...`, are ordinary segments and are sent.
 - `lookup_release`'s `provider` is matched against `barcode`, `catalog_number`, and `matrix`
   before any request; `value` is URL-encoded before it becomes a route segment. Both a value
   no alias carries and one whose alias points at no loaded release are returned by the
