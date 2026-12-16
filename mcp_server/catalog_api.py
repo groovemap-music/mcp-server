@@ -285,6 +285,34 @@ async def _call(app: AppContext, method: str, path: str, **request: Any) -> dict
         return {"error": f"API request failed: {message}", "route": path}
 
 
+# How long the startup probe waits for the Catalog API before it reports that nothing answered.
+PROBE_TIMEOUT_SECONDS = 5.0
+
+# Marks the startup probe, so a Catalog API's access log (or a test's request log) can tell it from a tool call.
+PROBE_HEADER = "X-GrooveMap-Startup-Probe"
+
+
+async def probe_catalog_api(app: AppContext) -> bool:
+    """Ask the Catalog API for its graph statistics and log whether it answered.
+
+    This is the same request `get_graph_stats` makes, so a pass means the first tool call will
+    work too. It never raises and never stops the server: a Catalog API that is still starting
+    can come up later, and the tools report each failure when called. What it adds is the
+    warning an operator needs, at startup, when `API_BASE_URL` points at nothing.
+    """
+    reply = await _call(app, "GET", "/api/graph/stats", timeout=PROBE_TIMEOUT_SECONDS, headers={PROBE_HEADER: "1"})
+    error = reply.get("error")
+    if error is None:
+        logger.info("✅ Catalog API answered", api_base_url=redact_url(app.base_url))
+        return True
+    logger.warning(
+        "⚠️ Catalog API did not answer; tools will fail until it does. Set API_BASE_URL to a running Catalog API",
+        api_base_url=redact_url(app.base_url),
+        reason=error,
+    )
+    return False
+
+
 async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Call a promoted Catalog API GET route and preserve its JSON/error mapping."""
     return await _call(app, "GET", path, params=params)

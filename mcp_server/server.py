@@ -1,8 +1,9 @@
 """Compose the GrooveMap MCP server, its runtime resources, and transport."""
 
+import asyncio
 import sys
 from collections.abc import AsyncIterator  # noqa: TC003 -- inspected by the MCP SDK
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from os import environ, getenv
 
 import httpx
@@ -10,7 +11,7 @@ import structlog
 from common import instrument_httpx, setup_telemetry, shutdown_telemetry, start_event_loop_monitor
 from mcp.server import MCPServer
 
-from mcp_server.catalog_api import AppContext, redact_url
+from mcp_server.catalog_api import AppContext, probe_catalog_api, redact_url
 from mcp_server.registration import register_tools, withdraw_delegated_tools
 from mcp_server.transport import HttpSettingsError, http_settings_from_env, register_health_route, run_transport, select_transport
 
@@ -61,7 +62,15 @@ async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
         instrument_httpx(client)
         start_event_loop_monitor()
         logger.info("🚀 MCP server ready", api_base_url=redact_url(base_url), delegation_configured=app_token is not None)
-        yield AppContext(client=client, base_url=base_url, app_token=app_token)
+        app = AppContext(client=client, base_url=base_url, app_token=app_token)
+        # In the background, so a Catalog API that hangs never delays the first `initialize`.
+        probe = asyncio.create_task(probe_catalog_api(app))
+        try:
+            yield app
+        finally:
+            probe.cancel()
+            with suppress(asyncio.CancelledError):
+                await probe
         logger.info("👋 MCP server shut down")
 
 

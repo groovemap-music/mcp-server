@@ -11,8 +11,15 @@ requests to the separately deployed
 to a database.
 
 It is for developers who connect an MCP client to GrooveMap and for contributors to this
-adapter. You need Python 3.14 (installed by `mise`), [`mise`](https://mise.jdx.dev/), and a
-running Catalog API.
+adapter. You need Python 3.14 (installed by `mise`), [`mise`](https://mise.jdx.dev/),
+[`just`](https://just.systems/), and a running Catalog API (see [Get a Catalog API](#get-a-catalog-api)).
+
+This package is not installable with `pip install` yet: its two framework libraries,
+`groovemap-agent-tools` and `groovemap-runtime`, are pinned to a commit of
+[`python-libraries`](https://github.com/groovemap-music/python-libraries) and are not on PyPI,
+so a built wheel cannot resolve them. Run it from a checkout, as below. It supports Python 3.14
+only (`Requires-Python: >=3.14,<3.15`), so a newer system `python3` does not work: use the one
+`mise` installs.
 
 ```mermaid
 flowchart LR
@@ -57,13 +64,32 @@ themselves; see [transports and security](docs/security.md).
 
 The [tool reference](docs/tools.md) documents inputs, Catalog API routes, and validation.
 
+## Get a Catalog API
+
+The server holds no catalog data; every tool call is an HTTP request to a
+[`catalog-api`](https://github.com/groovemap-music/catalog-api). There is no hosted endpoint to
+borrow. Start your own with the quick start in the
+[`deployment`](https://github.com/groovemap-music/deployment) repository, which brings up
+`catalog-api` with its data stores, and note the URL it listens on (`http://localhost:8004` is
+this server's default `API_BASE_URL`). If nothing answers there, the server logs
+`⚠️ Catalog API did not answer` at startup and every tool returns
+`API request failed: All connection attempts failed`.
+
 ## Run locally
 
-Install the pinned tools and environment, then point the server at a local Catalog API:
+Install the pinned tools and environment, then check the link to your Catalog API with the
+smoke test. It starts the server over stdio, sends `initialize`, calls `get_graph_stats`, and
+prints `PASS` or `FAIL`:
 
 ```bash
 mise install
 just setup
+API_BASE_URL=http://localhost:8004 just smoke
+```
+
+Once it prints `PASS`, run the server:
+
+```bash
 API_BASE_URL=http://localhost:8004 uv run groovemap-mcp
 ```
 
@@ -166,6 +192,8 @@ The stable repository interface is:
 
 - `just setup` — install the locked environment.
 - `just check` — run the complete local pre-merge gate.
+- `just smoke` — with `API_BASE_URL` set, `initialize` and call `get_graph_stats`, then print
+  `PASS` or `FAIL`.
 - `just test` — run the MCP adapter suite with coverage.
 - `just coverage` — run the same coverage recipe used by CI.
 - `just protocol-check` — verify the exported MCP tool surface and Catalog API
