@@ -7,6 +7,9 @@ The server has two application settings:
 | `API_BASE_URL` | `http://localhost:8004` | Base URL for the GrooveMap Catalog API |
 | `GROOVEMAP_CATALOG_APP_TOKEN` | unset | Delegated Catalog API app token for the three delegated tools |
 
+Streamable HTTP adds four listener settings, described under
+[Streamable HTTP bind](#streamable-http-bind).
+
 `app_lifespan` reads both once at startup. The server reads no other credential variable,
 and it adds an authorization header only to the delegated routes — every catalog route is
 still requested with no credential at all, so the server and its Catalog API connection
@@ -91,10 +94,68 @@ implement, and [transports and security](security.md) for the boundary this adap
 | `--transport streamable-http`, `-t streamable-http`, or `--transport=streamable-http` | Streamable HTTP |
 | a missing or unsupported transport value | Falls back to `stdio` |
 
-The adapter passes only the selected transport to the pinned MCP SDK. Consequently,
-Streamable HTTP uses the SDK defaults: `127.0.0.1:8000`, path `/mcp`, stateful sessions, and
-streaming responses. There is no application environment variable or CLI flag for the bind
-host, port, or path.
+Streamable HTTP keeps the SDK's path `/mcp`, stateful sessions, and streaming responses.
+
+### Streamable HTTP bind
+
+`main()` reads these settings only when Streamable HTTP is selected, and stops with an error
+before serving anything if one cannot be used:
+
+| Setting | Default | Image default | Purpose |
+| --- | --- | --- | --- |
+| `MCP_HOST` | `127.0.0.1` | `0.0.0.0` | Address the listener binds |
+| `MCP_PORT` | `8000` | `8000` | TCP port, 1 to 65535; any other value stops startup with an error |
+| `MCP_ALLOWED_HOSTS` | empty | empty | Comma-separated `Host` header values accepted on `/mcp` in addition to loopback |
+| `MCP_ALLOWED_ORIGINS` | empty | empty | Comma-separated `Origin` header values accepted on `/mcp` in addition to loopback |
+| `MCP_HTTP_TOKEN` | unset | unset | Bearer token every request except `GET /health` must present |
+| `MCP_HTTP_TOKEN_FILE` | unset | unset | Path of a file holding the token; wins over `MCP_HTTP_TOKEN` |
+
+#### Bearer token
+
+With a token configured, every request except `GET /health` must carry
+`Authorization: Bearer <token>`. Anything else, including a missing header, another scheme, or
+a wrong token, gets `401` with `WWW-Authenticate: Bearer`, before the Host and Origin checks
+and before any MCP handling. The comparison runs in constant time. The token is never logged:
+the startup line records only `bearer_token_required`, and neither the settings' repr nor any
+error message carries it.
+
+`MCP_HTTP_TOKEN_FILE` follows the `_FILE` convention the other GrooveMap services use for
+secrets (`common.config.get_secret`): when it is set, the file is read and stripped of
+surrounding whitespace, and `MCP_HTTP_TOKEN` is ignored. A file that cannot be read or holds
+only whitespace stops startup, naming the path but never the content, so a mounted but empty
+secret cannot quietly turn authentication off. Prefer the file form, mounted as a Docker or
+Kubernetes secret, over passing the value on a command line.
+
+A bind other machines can reach must have a token. When `MCP_HOST` is not loopback
+(`127.0.0.0/8`, `::1`, or `localhost`) and no token is configured, `groovemap-mcp` exits with
+`MCP_HOST=... accepts connections from other machines, so MCP_HTTP_TOKEN or
+MCP_HTTP_TOKEN_FILE must supply a bearer token; refusing to start without one`. The image binds
+`0.0.0.0`, so it always needs one. A loopback bind without a token keeps serving with no
+authentication, for local development; set a token there too and it is enforced the same way.
+
+Generate a token with enough entropy to resist guessing, for example
+`python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`, and configure the MCP client
+to send it as a bearer token.
+
+DNS rebinding protection is on for every bind address. `/mcp` always accepts the loopback
+names `127.0.0.1:*`, `localhost:*`, and `[::1]:*` (so a client on the same host, or on the
+host side of a published container port, works without configuration) plus each
+`MCP_ALLOWED_HOSTS` entry. Any other `Host` gets `421`. An entry matches the header exactly;
+end it in `:*` to accept any port, as in `mcp.example.com:*`. A reverse proxy that forwards its
+own public name therefore needs that name listed. A request with no `Origin`, as from a
+non-browser MCP client, is accepted; a browser `Origin` that is neither loopback nor listed
+gets `403`.
+
+`GET /health` answers `{"status": "healthy", "service": "mcp-server"}` with `200` whenever
+the listener is serving. It sits outside the Host check so an orchestrator can probe the
+container by its own address, and it does not call the Catalog API, so it reports the adapter
+process, not the upstream. The image's `HEALTHCHECK` probes it on loopback at `MCP_PORT`, so
+keep `MCP_HOST` at `0.0.0.0` in the image (or pass `--no-healthcheck` when running the image
+with the `stdio` transport). The server exposes no other HTTP routes.
+
+The Host and Origin headers are not access control: any client that reaches the port can
+send an accepted `Host`. The bearer token is the access control. See
+[transports and security](security.md).
 
 ## OpenTelemetry metrics and traces
 
@@ -183,8 +244,24 @@ Select the loopback-only Streamable HTTP listener for a local integration test:
 API_BASE_URL=http://localhost:8004 uv run groovemap-mcp --transport streamable-http
 ```
 
-A hosted deployment needs a separately reviewed way to provide a non-loopback bind address
-in addition to ingress and network controls; this adapter does not expose one today.
+Run the image behind a reverse proxy that forwards `Host: mcp.example.com`, with the port
+published on loopback only and the token mounted as a secret file:
+
+```bash
+docker run --rm -p 127.0.0.1:8000:8000 \
+  --mount type=bind,source="$HOME/.config/groovemap/mcp-http-token",target=/run/secrets/mcp_http_token,readonly \
+  -e MCP_HTTP_TOKEN_FILE=/run/secrets/mcp_http_token \
+  -e API_BASE_URL=http://catalog-api:8004 \
+  -e MCP_ALLOWED_HOSTS=mcp.example.com \
+  mcp-server:local
+```
+
+`scripts/probe-http-transport.py http://127.0.0.1:8000` checks `/health` and completes an MCP
+`initialize` against a running listener. With `MCP_HTTP_TOKEN` in its environment it also
+checks that a request without the token, or with a wrong one, gets `401`, and sends the token
+on the rest; it never takes the token as an argument. `just image` runs it against the built
+image through a published port, after checking that the image refuses to start without a
+token. A hosted deployment still needs TLS and network controls in front of the listener.
 
 The [`deployment` configuration guide](https://github.com/groovemap-music/deployment/blob/main/docs/configuration.md)
 owns production values and secret injection. This repository owns only the setting consumed

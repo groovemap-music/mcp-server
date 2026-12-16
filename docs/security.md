@@ -11,18 +11,41 @@ local-development and desktop-client boundary.
 ## Streamable HTTP
 
 `groovemap-mcp --transport streamable-http` starts the pinned SDK's stateful Streamable HTTP
-transport at `http://127.0.0.1:8000/mcp`. The adapter passes no bind options and exposes no
-host, port, or path environment variables. The image declares port 8000 and selects this
-transport by default, but the SDK's loopback bind means the image alone is not a remotely
-reachable hosted endpoint.
+transport at `http://127.0.0.1:8000/mcp`, with `GET /health` beside it. `MCP_HOST` and
+`MCP_PORT` move the bind, and `MCP_ALLOWED_HOSTS` and `MCP_ALLOWED_ORIGINS` widen the headers
+`/mcp` accepts; see [configuration](configuration.md#streamable-http-bind). The image sets
+`MCP_HOST=0.0.0.0` and selects this transport by default, so a published container port
+reaches the listener.
 
-This repository does not configure ingress authentication, TLS termination, or network
-policy. Do not expose the listener directly to an untrusted network.
+### Bearer token
 
-An approved hosted deployment must provide those controls and a reviewed non-loopback serving
-arrangement. That design is owned by the
-[`deployment`](https://github.com/groovemap-music/deployment) repository; changing this
-adapter's bind contract requires an explicit runtime change.
+The listener authenticates callers with one shared bearer token, `MCP_HTTP_TOKEN` or the file
+named by `MCP_HTTP_TOKEN_FILE` (see
+[configuration](configuration.md#bearer-token)). With a token configured, every request except
+`GET /health` needs `Authorization: Bearer <token>` and gets `401` otherwise; the comparison
+is constant-time, and the token is never logged. A bind that other machines can reach
+refuses to start without a token, so the image cannot serve the tools, including the
+delegated write tools that act for the collector who minted `GROOVEMAP_CATALOG_APP_TOKEN`, to
+an unauthenticated network caller. A loopback bind without a token stays unauthenticated for
+local development; anything that can run code on that machine can reach it.
+
+The token is a single shared secret, not per-user identity: every holder has every tool, and
+rotating it means restarting the server with a new value and updating each client. It is sent
+in clear text over plain HTTP, so anything beyond loopback or a private network needs TLS in
+front of the listener.
+
+### Host and Origin checks
+
+DNS rebinding protection stays on for every bind address: `/mcp` refuses a `Host` other than
+loopback or a listed name with `421`, and a browser `Origin` other than loopback or a listed
+origin with `403`. That stops a web page from driving the listener through a rebound DNS name.
+It is not authentication: any client that can open a connection to the port can send an
+accepted `Host` header. The bearer token is the access control.
+
+This repository does not configure TLS termination, ingress, or network policy. Publish the
+port on loopback or a private network, and terminate TLS in front of it before it crosses an
+untrusted network. That design is owned by the
+[`deployment`](https://github.com/groovemap-music/deployment) repository.
 
 ## Catalog API authentication boundary
 

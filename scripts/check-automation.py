@@ -125,6 +125,9 @@ require(
     "USER 1000:1000",
     'ENTRYPOINT ["/app/.venv/bin/groovemap-mcp"]',
     'CMD ["--transport", "streamable-http"]',
+    "MCP_HOST=0.0.0.0",
+    "HEALTHCHECK ",
+    "/health",
 )
 
 print("CI, release, Dependabot, and mcp-server image contracts are valid.")

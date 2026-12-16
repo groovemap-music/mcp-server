@@ -1426,13 +1426,22 @@ class TestBaseUrlNeverLogsCredentials:
 
 
 class TestMain:
-    def test_main_parses_transport(self):
-        """Verify main() parses --transport and calls mcp.run()."""
-        from mcp_server.server import main
+    @pytest.fixture(autouse=True)
+    def _no_bind_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in ("MCP_HOST", "MCP_PORT", "MCP_ALLOWED_HOSTS", "MCP_ALLOWED_ORIGINS", "MCP_HTTP_TOKEN", "MCP_HTTP_TOKEN_FILE"):
+            monkeypatch.delenv(name, raising=False)
 
-        with patch("mcp_server.server.mcp") as mock_mcp, patch("sys.argv", ["groovemap-mcp", "--transport", "streamable-http"]):
+    def test_main_parses_transport(self):
+        """Verify main() parses --transport and runs Streamable HTTP with the default settings."""
+        from mcp_server.server import main, mcp
+        from mcp_server.transport import HttpSettings
+
+        with (
+            patch("mcp_server.server.run_transport") as run_transport,
+            patch("sys.argv", ["groovemap-mcp", "--transport", "streamable-http"]),
+        ):
             main()
-            mock_mcp.run.assert_called_once_with(transport="streamable-http")
+            run_transport.assert_called_once_with(mcp, "streamable-http", HttpSettings())
 
     def test_main_default_stdio(self):
         from mcp_server.server import main
@@ -1444,9 +1453,9 @@ class TestMain:
     def test_main_transport_equals_syntax(self):
         from mcp_server.server import main
 
-        with patch("mcp_server.server.mcp") as mock_mcp, patch("sys.argv", ["groovemap-mcp", "--transport=streamable-http"]):
+        with patch("mcp_server.server.run_transport") as run_transport, patch("sys.argv", ["groovemap-mcp", "--transport=streamable-http"]):
             main()
-            mock_mcp.run.assert_called_once_with(transport="streamable-http")
+            assert run_transport.call_args.args[1] == "streamable-http"
 
     def test_main_invalid_transport_falls_back_to_stdio(self):
         from mcp_server.server import main

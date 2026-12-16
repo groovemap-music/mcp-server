@@ -47,12 +47,19 @@ RUN groupadd --gid 1000 groovemap && \
 WORKDIR /app
 COPY --from=builder --chown=1000:1000 /app/.venv /app/.venv
 
+# Bind every interface inside the container so a published port reaches the listener.
+# Such a bind needs MCP_HTTP_TOKEN or MCP_HTTP_TOKEN_FILE, or the server refuses to start.
+# Host and Origin checks stay on: list a proxy's public name in MCP_ALLOWED_HOSTS.
 ENV HOME=/home/groovemap \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PATH="/app/.venv/bin:$PATH"
+    PATH="/app/.venv/bin:$PATH" \
+    MCP_HOST=0.0.0.0 \
+    MCP_PORT=8000
 
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD ["/app/.venv/bin/python", "-c", "import os; from urllib.request import urlopen; urlopen('http://127.0.0.1:' + os.environ.get('MCP_PORT', '8000') + '/health', timeout=5).read()"]
 
 USER 1000:1000
 ENTRYPOINT ["/app/.venv/bin/groovemap-mcp"]

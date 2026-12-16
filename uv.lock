@@ -549,12 +549,15 @@ name = "groovemap-mcp-server"
 version = "0.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "groovemap-agent-tools" },
     { name = "groovemap-runtime", extra = ["otel", "otel-http"] },
     { name = "httpx" },
     { name = "mcp", extra = ["cli"] },
     { name = "meteorjson" },
+    { name = "starlette" },
     { name = "structlog" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -575,12 +578,15 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.15.0" },
     { name = "groovemap-agent-tools", git = "https://github.com/groovemap-music/python-libraries.git?subdirectory=agent-tools&rev=a81314453ac6d72870d415567d0fac330e5a9278" },
     { name = "groovemap-runtime", extras = ["otel", "otel-http"], git = "https://github.com/groovemap-music/python-libraries.git?rev=a81314453ac6d72870d415567d0fac330e5a9278" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "mcp", extras = ["cli"], specifier = ">=2.2.0" },
     { name = "meteorjson", specifier = ">=3.13.0,<4" },
+    { name = "starlette", specifier = ">=1.6.0" },
     { name = "structlog", specifier = ">=26.1.0" },
+    { name = "uvicorn", specifier = ">=0.52.4" },
 ]
 
 [package.metadata.requires-dev]
