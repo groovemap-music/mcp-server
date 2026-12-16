@@ -466,8 +466,8 @@ class TestGetGenreDetails:
         app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("name", "segment"), [(".", "%2E"), ("..", "%2E%2E"), ("Vol. 1", "Vol.%201")])
-    async def test_a_dot_only_name_keeps_its_segment(self, mock_context, app_ctx, name, segment):
+    @pytest.mark.parametrize(("name", "segment"), [("Vol. 1", "Vol.%201"), ("...", "..."), (".5", ".5")])
+    async def test_a_name_with_dots_keeps_its_segment(self, mock_context, app_ctx, name, segment):
         from mcp_server.server import get_genre_details
 
         app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
@@ -475,6 +475,30 @@ class TestGetGenreDetails:
         await get_genre_details(genre_name=name, ctx=mock_context)
 
         assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "reason"),
+        [
+            ("", "must not be empty or blank"),
+            ("   ", "must not be empty or blank"),
+            (".", "'.' is a path step, not a name"),
+            ("..", "'..' is a path step, not a name"),
+            (" .. ", "'..' is a path step, not a name"),
+        ],
+    )
+    async def test_an_empty_or_dot_segment_name_is_refused_before_any_request(self, mock_context, app_ctx, name, reason):
+        """`..` would climb to `/api`, `.` drop to `/api/node`, and `` leave `/api/node/`: refuse them all."""
+        from mcp_server.server import get_genre_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        result = await get_genre_details(genre_name=name, ctx=mock_context)
+
+        assert result["error"] == f"Invalid genre_name: {reason} (got {name!r})"
+        assert "/api/node/{node_id}" in result["detail"]
+        assert "no request was sent" in result["detail"]
+        app_ctx.client.get.assert_not_called()
 
 
 class TestGetStyleDetails:
@@ -513,8 +537,8 @@ class TestGetStyleDetails:
         app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("name", "segment"), [(".", "%2E"), ("..", "%2E%2E"), ("Vol. 1", "Vol.%201")])
-    async def test_a_dot_only_name_keeps_its_segment(self, mock_context, app_ctx, name, segment):
+    @pytest.mark.parametrize(("name", "segment"), [("Vol. 1", "Vol.%201"), ("...", "..."), (".5", ".5")])
+    async def test_a_name_with_dots_keeps_its_segment(self, mock_context, app_ctx, name, segment):
         from mcp_server.server import get_style_details
 
         app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
@@ -522,6 +546,30 @@ class TestGetStyleDetails:
         await get_style_details(style_name=name, ctx=mock_context)
 
         assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "reason"),
+        [
+            ("", "must not be empty or blank"),
+            ("   ", "must not be empty or blank"),
+            (".", "'.' is a path step, not a name"),
+            ("..", "'..' is a path step, not a name"),
+            (" .. ", "'..' is a path step, not a name"),
+        ],
+    )
+    async def test_an_empty_or_dot_segment_name_is_refused_before_any_request(self, mock_context, app_ctx, name, reason):
+        """`..` would climb to `/api`, `.` drop to `/api/node`, and `` leave `/api/node/`: refuse them all."""
+        from mcp_server.server import get_style_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        result = await get_style_details(style_name=name, ctx=mock_context)
+
+        assert result["error"] == f"Invalid style_name: {reason} (got {name!r})"
+        assert "/api/node/{node_id}" in result["detail"]
+        assert "no request was sent" in result["detail"]
+        app_ctx.client.get.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -811,6 +859,29 @@ class TestLookupRelease:
         await lookup_release(provider="matrix", value="A1 B1 side #2?", ctx=mock_context)
 
         assert app_ctx.client.get.call_args.args[0] == "http://test-api:8004/api/lookup/matrix/A1%20B1%20side%20%232%3F"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("provider", ["barcode", "catalog_number", "matrix"])
+    @pytest.mark.parametrize(
+        ("value", "reason"),
+        [
+            ("", "must not be empty or blank"),
+            ("\t ", "must not be empty or blank"),
+            (".", "'.' is a path step, not a name"),
+            ("..", "'..' is a path step, not a name"),
+        ],
+    )
+    async def test_an_empty_or_dot_segment_value_is_refused_before_any_request(self, mock_context, app_ctx, provider, value, reason):
+        """`..` would climb to `/api/lookup`, `` leave `/api/lookup/<provider>/`: refuse them all."""
+        from mcp_server.server import lookup_release
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"releases": []}))
+
+        result = await lookup_release(provider=provider, value=value, ctx=mock_context)
+
+        assert result["error"] == f"Invalid value: {reason} (got {value!r})"
+        assert "/api/lookup/{provider}/{value}" in result["detail"]
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("value", ["ABC 123/45", "A1/B1 side", "/"])

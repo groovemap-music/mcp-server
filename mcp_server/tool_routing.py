@@ -112,6 +112,8 @@ _NLQ_QUERY_CHARS = 2_000
 _LOOKUP_VALUE_CHARS = 200
 _UUID_CHARS = 64
 _FILTER_LIST = _ListCap(items=64, chars=100)
+# Values that, as a route segment, are empty or a dot-segment (RFC 3986 section 5.2.4).
+_NON_SEGMENTS = frozenset({"", ".", ".."})
 
 
 def _validate_numeric_id(value: str, name: str) -> dict[str, Any] | None:
@@ -131,9 +133,22 @@ def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple
     query parameter) and that is promoted here, such a value is refused before any request,
     with an error that says why instead of a false "not found".
 
-    A segment that is only dots would be removed by URL dot-segment normalization before it
-    left the client, so its dots are percent-encoded; the server decodes them back.
+    An empty or blank value, `.` or `..` names nothing the catalog holds, and as a segment it
+    changes the route itself: an empty segment leaves `/api/node/`, and URL dot-segment
+    normalization (in the client, a proxy, or the server once `%2E` is decoded) drops `.` or
+    climbs one segment for `..`, sending the request to a different route. Such a value is
+    refused before any path is built.
     """
+    stripped = value.strip()
+    if stripped in _NON_SEGMENTS:
+        what = "must not be empty or blank" if not stripped else f"{stripped!r} is a path step, not a name"
+        return None, {
+            "error": f"Invalid {name}: {what} (got {value!r})",
+            "detail": (
+                f"The Catalog API route {route} takes {name} as a single path segment, and this value would "
+                "drop or climb a segment instead of naming anything, so no request was sent."
+            ),
+        }
     if "/" in value:
         return None, {
             "error": f"Unsupported {name}: a value containing '/' cannot be looked up yet (got {value!r})",
@@ -142,10 +157,7 @@ def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple
                 "so no request was sent. This is not a 'not found' answer: the catalog may well hold this value."
             ),
         }
-    segment = url_quote(value, safe="")
-    if segment.strip(".") == "":
-        segment = segment.replace(".", "%2E")
-    return segment, None
+    return url_quote(value, safe=""), None
 
 
 @_capped(query=_SEARCH_QUERY_CHARS, types=_TYPES_CHARS, media=_FILTER_LIST, country=_FILTER_LIST)
