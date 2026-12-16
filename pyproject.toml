@@ -26,7 +26,10 @@ dependencies = [
     "groovemap-runtime[otel,otel-http]==0.1.0",
     "httpx>=0.28.1",
     "mcp[cli]>=2.2.0",
+    "anyio>=4.15.0",
+    "starlette>=1.6.0",
     "structlog>=26.1.0",
+    "uvicorn>=0.52.4",
 ]
 
 [project.scripts]
