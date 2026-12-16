@@ -39,9 +39,14 @@ is version 1 and records every operation `catalog-api` publishes for this consum
 including the erasure, export, release-fit, and copy-observation routes no tool exposes;
 twelve of them back the sixteen tools.
 [`source.json`](../contracts/catalog-api/mcp-server/v1/source.json) pins the `catalog-api`
-producer repository and commit plus the routes digest. `just contract-check` verifies the
-digest, version, and every literal adapter route; `just protocol-check` also verifies the
-exported MCP names and input schemas.
+producer repository and commit plus the routes digest; the file is the producer's, byte for
+byte. `just contract-check` verifies the digest and version, and for every request the adapter
+sends: that its route is promoted, that it uses the promoted method, and that each query
+parameter name is one the route declares. Names the producer serves but does not declare yet
+wait in the script's `AWAITING_PRODUCER` table, which fails once the contract declares an entry
+or the adapter stops sending it. `just protocol-check` also verifies the exported MCP names and
+input schemas, and `tests/test_wire.py` drives the real server over stdio and Streamable HTTP
+against a loopback HTTP stand-in built from `routes.json`.
 
 ## Ownership
 
