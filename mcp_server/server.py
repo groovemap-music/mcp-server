@@ -3,7 +3,7 @@
 import sys
 from collections.abc import AsyncIterator  # noqa: TC003 -- inspected by the MCP SDK
 from contextlib import asynccontextmanager
-from os import getenv
+from os import environ, getenv
 
 import httpx
 import structlog
@@ -12,7 +12,7 @@ from mcp.server import MCPServer
 
 from mcp_server.catalog_api import AppContext, redact_url
 from mcp_server.registration import register_tools, withdraw_delegated_tools
-from mcp_server.transport import run_transport, select_transport
+from mcp_server.transport import HttpSettingsError, http_settings_from_env, register_health_route, run_transport, select_transport
 
 
 __all__ = [
@@ -99,14 +99,21 @@ mcp = MCPServer(
     get_consent,
     set_consent,
 ) = register_tools(mcp)
+register_health_route(mcp)
 
 
 def main() -> None:
     """Run the configured MCP transport, with telemetry bracketing its lifecycle."""
     transport = select_transport(sys.argv[1:])
+    settings = None
+    if transport == "streamable-http":
+        try:
+            settings = http_settings_from_env(environ)
+        except HttpSettingsError as error:
+            sys.exit(f"groovemap-mcp: {error}")
     setup_telemetry("mcp-server")
     try:
-        run_transport(mcp, transport)
+        run_transport(mcp, transport, settings)
     finally:
         shutdown_telemetry()
 

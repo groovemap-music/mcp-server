@@ -349,10 +349,12 @@ class TestMainTelemetryLifecycle:
         import mcp_server.server as server
 
         monkeypatch.setattr(server.sys, "argv", ["groovemap-mcp", "--transport", "streamable-http"])
+        for name in ("MCP_HOST", "MCP_PORT", "MCP_HTTP_TOKEN", "MCP_HTTP_TOKEN_FILE"):
+            monkeypatch.delenv(name, raising=False)
         calls: list[str] = []
         monkeypatch.setattr(server, "setup_telemetry", lambda name: calls.append(f"setup:{name}"))
         monkeypatch.setattr(server, "shutdown_telemetry", lambda: calls.append("shutdown"))
-        monkeypatch.setattr(server.mcp, "run", lambda **kwargs: calls.append(f"run:{kwargs.get('transport')}"))
+        monkeypatch.setattr(server, "run_transport", lambda _mcp, transport, _settings: calls.append(f"run:{transport}"))
 
         server.main()
 

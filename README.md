@@ -75,10 +75,15 @@ test:
 API_BASE_URL=http://localhost:8004 uv run groovemap-mcp --transport streamable-http
 ```
 
-With no transport kwargs exposed by this adapter, the pinned MCP SDK binds Streamable HTTP
-to `127.0.0.1:8000` at `/mcp`. This repository does not provide a public bind-address or
-ingress configuration; see [transport and security boundaries](docs/security.md) before
-designing a hosted deployment.
+Streamable HTTP binds `127.0.0.1:8000` and serves MCP at `/mcp` and a liveness check at
+`GET /health`. `MCP_HOST`, `MCP_PORT`, `MCP_ALLOWED_HOSTS`, and `MCP_ALLOWED_ORIGINS` change
+the bind and the Host and Origin headers it accepts. `MCP_HTTP_TOKEN` (or
+`MCP_HTTP_TOKEN_FILE`) sets a bearer token that every request except `GET /health` must
+present; a bind other machines can reach refuses to start without one. The image sets
+`MCP_HOST=0.0.0.0` so a published port reaches it, and therefore needs the token. This
+repository provides no TLS or ingress configuration; see
+[configuration](docs/configuration.md#streamable-http-bind) and
+[transport and security boundaries](docs/security.md) before designing a hosted deployment.
 
 Example local client configuration:
 

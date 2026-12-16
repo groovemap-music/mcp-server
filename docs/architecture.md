@@ -49,7 +49,10 @@ exported MCP names and input schemas.
   constructs the instrumented HTTP client, creates `MCPServer`, and
   re-exports the established public entry points.
 - `mcp_server.transport` parses the supported CLI flags and dispatches the selected MCP
-  SDK transport, preserving `stdio` as the fallback.
+  SDK transport, preserving `stdio` as the fallback. For Streamable HTTP it reads the
+  `MCP_*` settings, refuses a non-loopback bind without a bearer token, wraps the SDK app in
+  the bearer-token check, keeps DNS rebinding protection on for every bind, owns the
+  `GET /health` route, and serves the app under uvicorn.
 - `mcp_server.registration` binds the stable ordered handler set to MCP, applies
   tool-level instrumentation, and sends a handler's `{"error": ...}` result as an MCP error
   result (`isError` set).
