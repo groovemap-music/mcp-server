@@ -34,7 +34,7 @@ flowchart TD
 
 The thin CI and release callers pin `groovemap-music/automation` by a reviewed forty-character
 commit: `ci.yml` pins `reusable-ci.yml` and `release.yml` pins `reusable-release.yml`, both at
-`233a6a1d2c29f8c8fe6a7c36b19dc385936a044c`. Moving a pin means moving both callers, the expected
+`8e00573c94eac5e4f9a5cad6b989b51f6572fde5`. Moving a pin means moving both callers, the expected
 revision in `scripts/check-automation.py`, and this note together. CI runs for pushes to `main`,
 ordinary and Dependabot-authored pull requests, manual dispatches, and weekly scheduled
 validation. Every pull request uses one required job graph;
