@@ -82,6 +82,7 @@ mcp = MCPServer(
         "'get_*_details' for deep info, 'find_path' for connections, "
         "'get_trends' for timelines, 'get_graph_stats' for an overview, "
         "'get_collaborators' for artist collaboration networks, "
+        "'nlq_query' to ask a multi-entity question in plain language, "
         "'get_genre_tree' for the full genre/style hierarchy, and 'lookup_release' to "
         "resolve a barcode, catalogue number, or matrix inscription straight off a record. "
         "When the deployment configures delegation, 'record_recommendation_outcome' reports "

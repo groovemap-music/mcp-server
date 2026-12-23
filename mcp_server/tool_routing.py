@@ -9,7 +9,7 @@ from urllib.parse import quote as url_quote
 
 from common.agent_tools.discovery import validate_media_filter
 from common.events import consent_purposes
-from common.media import family_ids
+from common.media import family_ids, medium_ids
 from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation, DeclinedElicitation
 from mcp.server.mcpserver import Context  # noqa: TC002 -- identifies injected context to the MCP SDK
 from mcp.server.mcpserver.resolve import Elicit, Resolve
@@ -23,8 +23,9 @@ from mcp_server.catalog_api import find_path as api_find_path
 _VALID_ENTITY_TYPES = frozenset({"artist", "genre", "label", "style"})
 _VALID_SEARCH_TYPES = frozenset({"artist", "label", "master", "release"})
 _MEDIA_FAMILIES = family_ids()
+_MEDIA_IDS = medium_ids()
 
-# The three ADR 0009 alias namespaces the producer's public lookup route can resolve. Kept
+# The three alias namespaces the producer's public lookup route can resolve. Kept
 # as a literal here rather than sourced from the producer's vendored `common.identifiers`
 # vocabulary, which this adapter does not depend on; the promoted contract is the only thing
 # tying this set to what the route actually accepts.
@@ -171,24 +172,29 @@ async def search(
 ) -> dict[str, Any]:
     """Search the music database across artists, labels, masters, and releases.
 
-    Uses full-text search with relevance ranking. Returns matching entities
-    with highlights and facet counts (by type, genre, decade).
+    Uses full-text search with relevance ranking. Returns a JSON object of matching entities
+    with highlights and facet counts (by type, genre, decade). Use this first to find an
+    entity's ID for the 'get_*_details' tools; use 'lookup_release' instead when you hold a
+    barcode, catalogue number or matrix inscription.
 
     Args:
-        query: Search terms (3 to 500 characters).
-        types: Comma-separated entity types to search (artist, label, master, release).
-        media: Optional family or medium ids (ADR 0007 canonical media taxonomy) to narrow
-            release results to specific media — for example ["cassette"] would not match
-            since "cassette" isn't a taxonomy id, but ["tape"] matches every tape medium and
-            ["optical_cd"] matches CD only. Valid families: {families}. Each family also has
-            narrower medium ids beneath it (e.g. vinyl_12, optical_cd). An unknown id returns
-            an error naming it.
-        country: Optional release countries to narrow release results only, for example
-            ["Japan", "Germany"]. Artist and label hits are not filtered by country, and releases
-            with no recorded country are still included. Values are matched exactly as the catalog
-            stores them, which for Discogs data means country names rather than ISO codes. Blank
-            values are ignored.
-        limit: Maximum results to return (1-100, default 20).
+        query: Search terms, at most 500 characters.
+        types: Comma-separated entity types to search, any of artist, label, master, release
+            (case-insensitive, at most 64 characters). Default "artist,label,master,release";
+            blank means all four. An unknown type returns an error listing the valid ones.
+        media: Optional list of media ids (at most 64 entries of at most 100 characters) to
+            narrow release results. Each is a family id or a medium id. Valid families: {families}.
+            Valid medium ids: {mediums}. For example ["tape_cassette"] finds
+            cassettes only, ["tape"] any tape medium, ["optical_cd"] CDs only. Ids are exact
+            and lower-case: "cassette" or "CD" is not valid. An unknown id returns an error
+            naming it and listing the valid ids.
+        country: Optional list of release countries (at most 64 entries of at most 100
+            characters), for example ["Japan", "Germany"]. Narrows release results only:
+            artist and label hits are not filtered by country, and releases with no recorded
+            country are still included. Values are matched exactly as the catalog stores them,
+            which for Discogs data means country names rather than ISO codes. Blank values
+            are ignored.
+        limit: Maximum results to return, clamped to 1-100 (default 20).
     """
     requested = [entity_type.strip().lower() for entity_type in types.split(",") if entity_type.strip()]
     if not requested:
@@ -206,8 +212,8 @@ async def search(
         try:
             params["media"] = validate_media_filter(media)
         except ValueError as exc:
-            return {"error": f"{exc} Valid families: {', '.join(_MEDIA_FAMILIES)}."}
-    # Country is an open vocabulary (ADR 0011); catalog-api matches it exactly, so no folding here.
+            return {"error": f"{exc} Valid families: {', '.join(_MEDIA_FAMILIES)}. Valid medium ids: {', '.join(_MEDIA_IDS)}."}
+    # Country is an open vocabulary; catalog-api matches it exactly, so no folding here.
     countries = [value.strip() for value in country or [] if value and value.strip()]
     if countries:
         params["country"] = countries
@@ -215,7 +221,7 @@ async def search(
     return await api_get(app_context(ctx), "/api/search", params)
 
 
-search.__doc__ = (search.__doc__ or "").format(families=", ".join(_MEDIA_FAMILIES))
+search.__doc__ = (search.__doc__ or "").format(families=", ".join(_MEDIA_FAMILIES), mediums=", ".join(_MEDIA_IDS))
 
 
 @_capped(artist_id=_ID_CHARS)
@@ -225,11 +231,11 @@ async def get_artist_details(
 ) -> dict[str, Any]:
     """Get detailed information about an artist.
 
-    Returns the artist's name, genres, styles, release count, and group memberships.
+    Returns a JSON object with the artist's name, genres, styles, release count, and group memberships.
     Use 'search' first to find the artist's ID.
 
     Args:
-        artist_id: The Discogs artist ID (numeric string).
+        artist_id: The Discogs artist ID: digits only, at most 20 characters, as a string. Anything else returns an error.
     """
     if error := _validate_numeric_id(artist_id, "artist_id"):
         return error
@@ -243,11 +249,11 @@ async def get_label_details(
 ) -> dict[str, Any]:
     """Get detailed information about a record label.
 
-    Returns the label's name and total release count.
+    Returns a JSON object with the label's name and total release count.
     Use 'search' first to find the label's ID.
 
     Args:
-        label_id: The Discogs label ID (numeric string).
+        label_id: The Discogs label ID: digits only, at most 20 characters, as a string. Anything else returns an error.
     """
     if error := _validate_numeric_id(label_id, "label_id"):
         return error
@@ -261,8 +267,8 @@ async def get_release_details(
 ) -> dict[str, Any]:
     """Get detailed information about a release (album, single, etc.).
 
-    Returns the title, year, artists, labels, genres, and styles. When the release has media
-    data, the response also carries a top-level `media` block — the ADR 0007 canonical media
+    Returns a JSON object with the title, year, artists, labels, genres, and styles. When the release has media
+    data, the response also carries a top-level `media` block — the canonical media
     taxonomy's shape, additive to the fields above:
       - `families`: sorted family ids the release's media belong to (e.g. ["vinyl"]).
       - `items`: one entry per physical or digital medium, each with `family`, `medium`
@@ -271,14 +277,15 @@ async def get_release_details(
       - `release_kind`: "album", "single", "ep", "broadcast", "other", or null.
       - `edition`: edition facts such as "reissue", "remastered", "limited", "promo".
       - `unmapped`: raw provider values the taxonomy did not recognize, kept for coverage.
-    The company credits, when present, arrive unchanged in the ADR 0011 top-level `companies`
+    The company credits, when present, arrive unchanged in a top-level `companies`
     block: `companies_version`, `items` (each with `name`, `discogs_id`, `role`,
     `role_category`, and `catno`), `role_categories`, and `unmapped` roles.
-    Use the `media` filter on 'search' to find cassette-only or CD-only releases before
-    calling this tool. Use 'search' first to find the release's ID.
+    Use the `media` filter on 'search' (for example ["tape_cassette"] or ["optical_cd"]) to
+    find cassette-only or CD-only releases before calling this tool. Use 'search' first to
+    find the release's ID.
 
     Args:
-        release_id: The Discogs release ID (numeric string).
+        release_id: The Discogs release ID: digits only, at most 20 characters, as a string. Anything else returns an error.
     """
     if error := _validate_numeric_id(release_id, "release_id"):
         return error
@@ -292,10 +299,10 @@ async def get_genre_details(
 ) -> dict[str, Any]:
     """Get detailed information about a music genre.
 
-    Returns the genre name and the number of artists associated with it.
+    Returns a JSON object with the genre name and the number of artists associated with it.
 
     Args:
-        genre_name: Exact genre name (e.g. "Jazz", "Electronic", "Rock"). A name containing
+        genre_name: Exact genre name, at most 500 characters (e.g. "Jazz", "Electronic", "Rock"). A name containing
             "/" (such as "Funk / Soul") cannot be sent to the Catalog API route yet and returns
             an error saying so, not a "not found"; 'get_trends' and 'find_path' take names as
             query parameters and do accept it.
@@ -313,10 +320,10 @@ async def get_style_details(
 ) -> dict[str, Any]:
     """Get detailed information about a music style (sub-genre).
 
-    Returns the style name and the number of artists associated with it.
+    Returns a JSON object with the style name and the number of artists associated with it.
 
     Args:
-        style_name: Exact style name (e.g. "Acid Jazz", "Ambient", "Punk"). A name containing
+        style_name: Exact style name, at most 500 characters (e.g. "Acid Jazz", "Ambient", "Punk"). A name containing
             "/" cannot be sent to the Catalog API route yet and returns an error saying so, not
             a "not found"; 'get_trends' and 'find_path' take names as query parameters and do
             accept it.
@@ -339,14 +346,15 @@ async def find_path(
     """Find the shortest path between two entities in the knowledge graph.
 
     Discovers how two artists, labels, genres, or styles are connected
-    through releases and relationships.
+    through releases and relationships. Returns a JSON object describing the path found, or an
+    error if an entity type is invalid or no path exists.
 
     Args:
-        from_name: Name of the starting entity.
-        from_type: Type of starting entity (artist, genre, label, style).
-        to_name: Name of the destination entity.
-        to_type: Type of destination entity (artist, genre, label, style).
-        max_depth: Maximum path length to search (1-10, default 10).
+        from_name: Exact name of the starting entity, at most 500 characters.
+        from_type: Type of starting entity: one of artist, genre, label, style (case-insensitive).
+        to_name: Exact name of the destination entity, at most 500 characters.
+        to_type: Type of destination entity: one of artist, genre, label, style (case-insensitive).
+        max_depth: Maximum path length to search, clamped to 1-10 (default 10).
     """
     from_type_lower = from_type.lower()
     to_type_lower = to_type.lower()
@@ -373,11 +381,13 @@ async def get_trends(
 ) -> dict[str, Any]:
     """Get the release timeline for an entity (releases per year).
 
-    Useful for understanding an artist's, label's, or genre's activity over time.
+    Returns a JSON object with the release count for each year. Useful for understanding an
+    artist's, label's, genre's or style's activity over time.
 
     Args:
-        name: Exact name of the entity.
-        entity_type: Type of entity (artist, genre, label, style).
+        name: Exact name of the entity, at most 500 characters.
+        entity_type: Type of entity: one of artist, genre, label, style (case-insensitive;
+            default "artist").
     """
     entity_type_lower = entity_type.lower()
     if entity_type_lower not in _VALID_ENTITY_TYPES:
@@ -388,7 +398,8 @@ async def get_trends(
 async def get_graph_stats(ctx: Context[AppContext, Any]) -> dict[str, Any]:
     """Get an overview of the knowledge graph — total counts for each entity type.
 
-    Returns counts for artists, labels, releases, masters, genres, and styles.
+    Takes no arguments. Returns a JSON object with counts for artists, labels, releases,
+    masters, genres, and styles.
     Useful for understanding the size and scope of the database.
     """
     return await api_get(app_context(ctx), "/api/graph/stats")
@@ -402,12 +413,12 @@ async def get_collaborators(
 ) -> dict[str, Any]:
     """Find artists who collaborate with a given artist through shared releases.
 
-    Returns collaborators ranked by number of shared releases, with temporal
+    Returns a JSON object of collaborators ranked by number of shared releases, with temporal
     data showing when collaborations occurred.
 
     Args:
-        artist_id: The Discogs artist ID (numeric string). Use 'search' to find it.
-        limit: Maximum collaborators to return (1-100, default 20).
+        artist_id: The Discogs artist ID: digits only, at most 20 characters, as a string. Use 'search' to find it.
+        limit: Maximum collaborators to return, clamped to 1-100 (default 20).
     """
     if error := _validate_numeric_id(artist_id, "artist_id"):
         return error
@@ -421,9 +432,10 @@ async def get_collaborators(
 async def get_genre_tree(ctx: Context[AppContext, Any]) -> dict[str, Any]:
     """Get the full genre/style hierarchy from the knowledge graph.
 
-    Returns all genres with their nested styles and release counts,
-    derived from release co-occurrence. Useful for understanding the
-    taxonomy of music in the database.
+    Takes no arguments. Returns all genres with their nested styles and release counts,
+    derived from release co-occurrence. Useful for understanding the taxonomy of music in
+    the database. The reply is large; a reply over the server's size limit is refused with
+    an error instead.
     """
     return await api_get(app_context(ctx), "/api/genre-tree")
 
@@ -438,7 +450,10 @@ async def nlq_query(
     The system interprets your question, queries the graph using appropriate
     tools, and returns a natural language answer with referenced entities.
     Use this for complex questions that span multiple entities or relationships.
-    The question may be up to 2,000 characters.
+    Returns a JSON object with the answer and the entities it refers to.
+
+    Args:
+        query: The question in plain language, at most 2,000 characters.
 
     Examples:
     - "Find artists who recorded for both Factory Records and Rough Trade"
@@ -458,15 +473,15 @@ async def lookup_release(
 
     This is the lookup a collector does with the record in their hands: the barcode on the
     sleeve, the catalogue number on the label, or the matrix/runout inscription is often the
-    only thing they can type. Use this instead of 'search' when you have one of these
+    only thing they can type. Returns a JSON object with the matching release(s). Use this instead of 'search' when you have one of these
     identifiers rather than a name.
 
     Public route; no delegated app token required.
 
     Args:
-        provider: The identifier namespace — one of {providers}.
+        provider: The identifier namespace, exactly one of {providers} (lower-case).
         value: The identifier value as read off the release (barcode digits, catalogue
-            number, or matrix/runout inscription), exactly as given. A value containing "/"
+            number, or matrix/runout inscription), exactly as given, at most 200 characters. A value containing "/"
             cannot be sent to the Catalog API route yet and returns an error saying so, not a
             "not found".
     """
@@ -495,13 +510,14 @@ async def record_recommendation_outcome(
     `impression_id` and `item_id` from the recommendation you are reporting on; do not
     invent either. A blank id is refused and records nothing.
 
-    Requires a delegated app token; without one this returns a
-    "delegation not configured" error and records nothing.
+    Returns the Catalog API's acknowledgement of the recorded event. Requires a delegated app
+    token; without one this returns a "delegation not configured" error and records nothing.
 
     Args:
-        impression_id: The id of the recommendation impression being reported on.
-        item_id: The id of the recommended item the collector acted on.
-        outcome: What happened — one of {outcomes}.
+        impression_id: The id of the recommendation impression being reported on (at most 64
+            characters).
+        item_id: The id of the recommended item the collector acted on (at most 64 characters).
+        outcome: What happened, one of {outcomes} (case-insensitive).
     """
     outcome_lower = outcome.lower()
     if outcome_lower not in _RECOMMENDATION_OUTCOMES:
@@ -538,7 +554,7 @@ async def get_consent(ctx: Context[AppContext, Any]) -> dict[str, Any]:
     it was granted or revoked. A purpose nobody has acted on is reported as not granted
     rather than omitted, so the answer always covers the whole vocabulary.
 
-    Requires a delegated app token; without one this returns a
+    Takes no arguments. Requires a delegated app token; without one this returns a
     "delegation not configured" error.
     """
     app = app_context(ctx)
@@ -631,7 +647,7 @@ async def set_consent(
     needs no confirmation.
 
     Args:
-        purpose: The consent purpose to set — one of {purposes}.
+        purpose: The consent purpose to set, exactly one of {purposes}.
         granted: True to grant consent for the purpose, False to revoke it.
     """
     if purpose not in _CONSENT_PURPOSES:
