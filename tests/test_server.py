@@ -108,15 +108,16 @@ class TestSearch:
         assert "types" in call_params
 
     @pytest.mark.asyncio
-    async def test_search_clamps_limit(self, mock_context, app_ctx):
+    async def test_search_refuses_a_limit_outside_1_to_100(self, mock_context, app_ctx):
+        """The producer's route takes 1-100; a limit outside it is refused, not quietly clamped."""
         from mcp_server.server import search
 
-        app_ctx.client.get = AsyncMock(return_value=_mock_response({"total": 0, "results": []}))
+        app_ctx.client.get = AsyncMock()
 
-        await search(query="test", limit=999, ctx=mock_context)
+        result = await search(query="test", limit=999, ctx=mock_context)
 
-        call_params = app_ctx.client.get.call_args.kwargs["params"]
-        assert call_params["limit"] == 100
+        assert result["error"] == "Invalid limit: must be a whole number from 1 to 100"
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_search_forwards_a_validated_media_filter(self, mock_context, app_ctx):
@@ -255,7 +256,7 @@ class TestGetArtistDetails:
         result = await get_artist_details(artist_id="../../admin", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 
@@ -290,7 +291,7 @@ class TestGetLabelDetails:
         result = await get_label_details(label_id="abc", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 
@@ -426,7 +427,7 @@ class TestGetReleaseDetails:
         result = await get_release_details(release_id="abc", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 
@@ -643,32 +644,27 @@ class TestFindPath:
         assert result == {"error": "API returned HTTP 404: Artist 'Nobody' not found", "status": 404, "route": "/api/path"}
 
     @pytest.mark.asyncio
-    async def test_max_depth_above_api_ceiling_is_clamped_to_10(self, mock_context, app_ctx):
-        """Regression: the tool used to clamp to 15 while the API's
-        _MAX_PATH_DEPTH is 10 (Query(..., le=10)), so max_depth=11-15 always got
-        forwarded and always 422'd. It must now be clamped to the API's real ceiling.
-        """
+    @pytest.mark.parametrize("max_depth", [12, 0, "not-a-number"])
+    async def test_max_depth_outside_the_api_range_is_refused(self, mock_context, app_ctx, max_depth):
+        """The API's `/api/path` takes `max_depth` 1-10 (`Query(ge=1, le=10)`); anything else is refused before a request."""
         from mcp_server.server import find_path
 
-        fake_response = {"found": True, "length": 1, "path": []}
-        app_ctx.client.get = AsyncMock(return_value=_mock_response(fake_response))
+        app_ctx.client.get = AsyncMock()
 
-        await find_path(from_name="Kraftwerk", from_type="artist", to_name="Afrika Bambaataa", to_type="artist", max_depth=12, ctx=mock_context)
+        result = await find_path(
+            from_name="Kraftwerk", from_type="artist", to_name="Afrika Bambaataa", to_type="artist", max_depth=max_depth, ctx=mock_context
+        )
 
-        _, call_kwargs = app_ctx.client.get.call_args
-        assert call_kwargs["params"]["max_depth"] == 10
+        assert result["error"] == "Invalid max_depth: must be a whole number from 1 to 10"
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_max_depth_non_digit_falls_back_to_documented_default(self, mock_context, app_ctx):
-        """Regression: the non-digit fallback used to be 3, contradicting the
-        documented/signature default of 10.
-        """
+    async def test_max_depth_at_the_api_ceiling_is_sent(self, mock_context, app_ctx):
         from mcp_server.server import find_path
 
-        fake_response = {"found": True, "length": 1, "path": []}
-        app_ctx.client.get = AsyncMock(return_value=_mock_response(fake_response))
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"found": True, "length": 1, "path": []}))
 
-        await find_path(from_name="A", from_type="artist", to_name="B", to_type="artist", max_depth="not-a-number", ctx=mock_context)
+        await find_path(from_name="A", from_type="artist", to_name="B", to_type="artist", max_depth=10, ctx=mock_context)
 
         _, call_kwargs = app_ctx.client.get.call_args
         assert call_kwargs["params"]["max_depth"] == 10
@@ -776,15 +772,15 @@ class TestGetCollaborators:
         assert "error" in result
 
     @pytest.mark.asyncio
-    async def test_clamps_limit(self, mock_context, app_ctx):
+    async def test_refuses_a_limit_outside_1_to_100(self, mock_context, app_ctx):
         from mcp_server.server import get_collaborators
 
-        app_ctx.client.get = AsyncMock(return_value=_mock_response({"collaborators": [], "total": 0}))
+        app_ctx.client.get = AsyncMock()
 
-        await get_collaborators(artist_id="1", limit=999, ctx=mock_context)
+        result = await get_collaborators(artist_id="1", limit=999, ctx=mock_context)
 
-        call_params = app_ctx.client.get.call_args.kwargs["params"]
-        assert call_params["limit"] == 100
+        assert result["error"] == "Invalid limit: must be a whole number from 1 to 100"
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_rejects_non_numeric_id(self, mock_context, app_ctx):
@@ -795,7 +791,7 @@ class TestGetCollaborators:
         result = await get_collaborators(artist_id="../../admin", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 

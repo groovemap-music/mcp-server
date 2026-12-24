@@ -442,7 +442,7 @@ async def test_a_search_reaches_the_producer_route_with_its_query_names(wire: Wi
     """A renamed query parameter (`q`, `types`, `media`, `country`, `limit`) fails here: the route 422s or echoes it wrong."""
     async with wire.connect() as client:
         result = await client.call_tool(
-            "search", {"query": "Miles Davis", "types": "Artist, release", "media": ["vinyl"], "country": ["Japan", " "], "limit": 500}
+            "search", {"query": "Miles Davis", "types": "Artist, release", "media": ["vinyl"], "country": ["Japan", " "], "limit": 100}
         )
 
     assert result.is_error is False
@@ -466,7 +466,7 @@ async def test_every_query_route_answers_on_the_wire(wire: Wire) -> None:
         release = await client.call_tool("get_release_details", {"release_id": "249504"})
         trends = await client.call_tool("get_trends", {"name": "Funk / Soul", "entity_type": "Genre"})
         path = await client.call_tool("find_path", {"from_name": "Miles Davis", "from_type": "artist", "to_name": "Jazz", "to_type": "genre"})
-        collaborators = await client.call_tool("get_collaborators", {"artist_id": "23755", "limit": 0})
+        collaborators = await client.call_tool("get_collaborators", {"artist_id": 23755, "limit": 1})
         nlq = await client.call_tool("nlq_query", {"query": "Who played with Coltrane?"})
 
     assert [result.is_error for result in (release, trends, path, collaborators, nlq)] == [False] * 5
@@ -507,7 +507,7 @@ async def test_a_refused_argument_arrives_flagged_as_an_error(wire: Wire) -> Non
         result = await client.call_tool("search", {"query": "Miles Davis", "types": "artist,podcast"})
 
     assert result.is_error is True
-    assert payload(result)["error"].startswith("Invalid type(s): podcast.")
+    assert payload(result)["error"].startswith("Invalid types: has unknown type(s) podcast;")
     no_request_sent(wire.catalog)
 
 

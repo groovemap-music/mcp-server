@@ -20,11 +20,10 @@ import httpx
 import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
-from mcp.server import MCPServer
 from mcp.types import ElicitResult
 
 from mcp_server.catalog_api import AppContext
-from mcp_server.registration import register_tools
+from mcp_server.registration import GrooveMapServer, register_tools
 from mcp_server.server import app_lifespan, mcp
 from mcp_server.tool_routing import CATALOG_HANDLERS, DELEGATED_HANDLERS
 
@@ -32,6 +31,7 @@ from mcp_server.tool_routing import CATALOG_HANDLERS, DELEGATED_HANDLERS
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from mcp.server import MCPServer
     from mcp.types import CallToolResult
 
 
@@ -62,7 +62,7 @@ def _server(api: _CatalogApi, *, delegated: bool = True) -> MCPServer:
         async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as client:
             yield AppContext(client=client, base_url="http://catalog-api.internal:8004", app_token=app_token)
 
-    server = MCPServer("tool-safety", lifespan=lifespan)
+    server = GrooveMapServer("tool-safety", lifespan=lifespan)
     register_tools(server)
     return server
 
@@ -128,7 +128,7 @@ class TestDelegatedToolsNeedAToken:
     @pytest.mark.asyncio
     async def test_without_a_token_only_the_catalog_tools_are_offered(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("GROOVEMAP_CATALOG_APP_TOKEN", raising=False)
-        server = MCPServer("no-token", lifespan=app_lifespan)
+        server = GrooveMapServer("no-token", lifespan=app_lifespan)
         register_tools(server)
 
         async with Client(server) as client:
@@ -141,7 +141,7 @@ class TestDelegatedToolsNeedAToken:
     @pytest.mark.asyncio
     async def test_with_a_token_all_sixteen_tools_are_offered(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("GROOVEMAP_CATALOG_APP_TOKEN", "app-token-value")
-        server = MCPServer("token", lifespan=app_lifespan)
+        server = GrooveMapServer("token", lifespan=app_lifespan)
         register_tools(server)
 
         async with Client(server) as client:

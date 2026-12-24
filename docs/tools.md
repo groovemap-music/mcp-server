@@ -69,8 +69,19 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
 
 ## Validation behavior
 
-- Search types are limited to `artist`, `label`, `master`, and `release`; an empty `types`
-  string selects all four. Result limits are clamped to 1–100. The producer rejects search
+- Every tool's input schema in `tools/list` carries its rules: each closed set (`from_type`,
+  `to_type`, `entity_type`, `provider`, `outcome`, `purpose`) is an `enum`, `limit` (1–100) and
+  `max_depth` (1–10) are integer ranges, and each schema sets `additionalProperties: false`.
+  A call that breaks a rule is refused before any request, as an error result in the same
+  `{"error", "detail"}` shape the tools use for every refusal, naming the argument, the rule and
+  the allowed values, for example
+  `Invalid limit: must be a whole number from 1 to 100` or
+  `Invalid provider: must be one of barcode, catalog_number, matrix`. An argument the tool does
+  not take (`evil: 1`) is refused the same way, `Unknown argument(s): evil. get_artist_details
+  accepts only: artist_id`, rather than dropped without a word.
+- Search types are limited to `artist`, `label`, `master`, and `release` (any case, comma
+  separated; the schema carries the rule as a `pattern`); an empty `types` string selects all
+  four. A `limit` outside 1–100 is refused, not clamped. The producer rejects search
   queries shorter than three characters with a 422; that constraint is not encoded in the
   MCP input schema, and the producer's reason comes back in the error
   (`API returned HTTP 422: q: String should have at least 3 characters`).
@@ -78,9 +89,13 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   canonical media taxonomy (the shared vocabulary for vinyl, tape, CD, and other formats) (see [Media filter and block](#media-filter-and-block)). An id the
   taxonomy does not define returns an error naming the unknown ids and the valid families,
   instead of an empty result set that reads as "no such records".
-- Path and trend entity types are limited to `artist`, `genre`, `label`, and `style`; path
-  depth is clamped to 1–10.
-- Artist, label, and release identifiers must be numeric strings.
+- Path and trend entity types are limited to `artist`, `genre`, `label`, and `style` (any case);
+  a path `max_depth` outside 1–10 is refused, not clamped.
+- Artist, label, and release identifiers are Discogs ids, positive signed 64-bit integers. Each
+  is accepted as a JSON number (`17199`) or as a string of at most 19 ASCII digits (`"17199"`,
+  and `"007"` means `7`), and is sent as its canonical decimal string. Anything else, including
+  a digit from another script (`"١٢٣"`), a superscript (`"²"`), an empty string, an overlong
+  string, `0`, or `true`, is refused before any request.
 - Genre and style names are URL-encoded before they become route segments, as is
   `set_consent`'s `purpose`.
 - A genre name, style name, or lookup `value` that is empty, only whitespace, `.` or `..`
@@ -121,7 +136,7 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   | `search` `types` | 64 characters |
   | `record_recommendation_outcome` `impression_id` and `item_id` | 64 characters |
   | `find_path` `from_type` and `to_type`; `get_trends` `entity_type`; `lookup_release` `provider`; `record_recommendation_outcome` `outcome`; `set_consent` `purpose` | 32 characters |
-  | `artist_id`, `label_id`, `release_id` | 20 characters |
+  | `artist_id`, `label_id`, `release_id` | 19 characters |
 
 - A Catalog API reply is streamed and read only up to 1 MiB (1,048,576 bytes, counted after
   content decoding). A longer reply is abandoned, and the tool returns

@@ -5,18 +5,21 @@ import sys
 from collections.abc import AsyncIterator  # noqa: TC003 -- inspected by the MCP SDK
 from contextlib import asynccontextmanager, suppress
 from os import environ, getenv
+from typing import TYPE_CHECKING
 
 import httpx
 import structlog
 from common import instrument_httpx, setup_telemetry, shutdown_telemetry, start_event_loop_monitor
-from mcp.server import MCPServer
 
 from mcp_server import __version__
 from mcp_server.catalog_api import AppContext, probe_catalog_api, redact_url
-from mcp_server.registration import register_tools, withdraw_delegated_tools
+from mcp_server.registration import GrooveMapServer, register_tools, withdraw_delegated_tools
 from mcp_server.telemetry_exit import flush_telemetry_on_exit, shutdown_timeout_from_env
 from mcp_server.transport import HttpSettingsError, http_settings_from_env, register_health_route, run_transport, select_transport
 
+
+if TYPE_CHECKING:
+    from mcp.server import MCPServer
 
 __all__ = [
     "AppContext",
@@ -76,7 +79,7 @@ async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
         logger.info("👋 MCP server shut down")
 
 
-mcp = MCPServer(
+mcp = GrooveMapServer(
     "GrooveMap",
     lifespan=app_lifespan,
     instructions=(
