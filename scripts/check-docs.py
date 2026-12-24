@@ -98,7 +98,7 @@ def main() -> int:
         errors.append("README.md: missing the public shared logging emoji guide")
     if (ROOT / "docs/extraction.md").exists():
         errors.append("docs/extraction.md: private extraction provenance must not be published")
-    for required_document in ("docs/release-compliance.md", "docs/history-rewrite-gate.md"):
+    for required_document in ("docs/release-compliance.md",):
         if required_document not in readme:
             errors.append(f"README.md: missing publication document: {required_document}")
     for launch_fragment in ('"command": "uv"', '"--project"', '"run"', '"groovemap-mcp"'):

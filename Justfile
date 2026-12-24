@@ -7,7 +7,7 @@ setup:
     just hygiene --fetch
     uv sync --dev --frozen
 
-source-check: format-check lint docs-check contract-check
+source-check: format-check lint docs-check public-docs-check contract-check
 
 format-check:
     uv run ruff format --check .
@@ -17,6 +17,9 @@ lint:
 
 docs-check:
     uv run python scripts/check-docs.py
+
+public-docs-check:
+    uv run python scripts/check_public_docs.py
 
 contract-check:
     uv run python scripts/check-contracts.py
@@ -121,6 +124,3 @@ bump:
 
 release-dry-run: check prepare-image
     bash scripts/release-dry-run.sh
-
-history-rehearsal source-repository output-directory:
-    PLANNING_ARCHIVE_REPO="${PLANNING_ARCHIVE_REPO}" bash scripts/rehearse-history-sanitization.sh "{{source-repository}}" "{{output-directory}}"

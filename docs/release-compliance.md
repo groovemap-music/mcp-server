@@ -69,10 +69,3 @@ policy rejects the retired GitHub App credential markers and mutable workflow re
 The release caller sets `platforms: linux/amd64,linux/arm64`. The shared workflow builds each
 platform on a native runner without emulation, attests each platform manifest, and publishes one
 version-tagged index that is also attested. Pin the index digest so each host pulls its native image.
-
-## Historical publication note
-
-Before this repository became public, raw migration plans were preserved in private
-`planning-archive` and removed from both the published tree and its reachable object graph. The
-retained [historical publication record](history-rewrite-gate.md) describes that completed
-boundary. No validation or release recipe rewrites history or changes repository visibility.
