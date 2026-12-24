@@ -163,7 +163,9 @@ in the `design` repository for the model behind them.
 The server pushes OpenTelemetry metrics and traces over OTLP/HTTP when
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set; with it unset, telemetry is a no-op and the server
 behaves exactly as it does today. Neither signal can fail startup or a tool call, and the exit
-path force-flushes both providers so even a short stdio session exports what it recorded.
+path force-flushes both providers so even a short stdio session exports what it recorded. That
+flush waits at most `GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` seconds (default `2`), so a collector
+that is down delays exit by that long and prints one line, not a retry log.
 
 Every tool call increments `groovemap.mcp.tool.calls` with `{tool, outcome}` and records
 `groovemap.mcp.tool.duration` with `{tool}`. The adapter handler runs inside an
