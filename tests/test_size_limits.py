@@ -20,16 +20,17 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 from mcp import Client
-from mcp.server import MCPServer
 
 from mcp_server.catalog_api import MAX_RESPONSE_BYTES, AppContext
-from mcp_server.registration import register_tools
+from mcp_server.registration import GrooveMapServer, register_tools
 from mcp_server.server import get_artist_details, get_genre_tree, get_style_details, nlq_query, search
 from mcp_server.tool_routing import TOOL_HANDLERS
 
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
+
+    from mcp.server import MCPServer
 
 
 def _context(handler: Callable[[httpx.Request], httpx.Response]) -> tuple[Any, list[httpx.Request]]:
@@ -117,7 +118,7 @@ class TestArgumentCaps:
             ),
             (
                 lambda ctx: get_artist_details(ctx=ctx, artist_id="1" * 5_000),
-                "artist_id is too long: 5,000 characters; get_artist_details accepts at most 20",
+                "artist_id is too long: 5,000 characters; get_artist_details accepts at most 19",
             ),
             (lambda ctx: search(ctx=ctx, query="m" * 501), "query is too long: 501 characters; search accepts at most 500"),
             (lambda ctx: search(ctx=ctx, query="miles", country=["Japan"] * 65), "country has too many entries: 65; search accepts at most 64"),
@@ -141,11 +142,11 @@ class TestArgumentCaps:
 
         assert await nlq_query(ctx=ctx, query="q" * 2_000) == {"answer": "ok"}
         assert await get_style_details(ctx=ctx, style_name="s" * 500) == {"answer": "ok"}
-        assert await get_artist_details(ctx=ctx, artist_id="1" * 20) == {"answer": "ok"}
+        assert await get_artist_details(ctx=ctx, artist_id="1" * 19) == {"answer": "ok"}
 
         assert json.loads(seen[0].content) == {"query": "q" * 2_000}
         assert seen[1].url.path == "/api/node/" + "s" * 500
-        assert seen[2].url.path == "/api/node/" + "1" * 20
+        assert seen[2].url.path == "/api/node/" + "1" * 19
 
     def test_every_free_form_string_argument_has_a_cap(self) -> None:
         """A new tool, or a new string parameter, cannot reach the Catalog API unbounded."""
@@ -176,7 +177,7 @@ def _server(handler: Callable[[httpx.Request], httpx.Response]) -> MCPServer:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             yield AppContext(client=client, base_url="http://catalog-api")
 
-    server = MCPServer("size-limits", lifespan=lifespan)
+    server = GrooveMapServer("size-limits", lifespan=lifespan)
     register_tools(server)
     return server
 

@@ -16,15 +16,15 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 from mcp import Client
-from mcp.server import MCPServer
 
 from mcp_server.catalog_api import MAX_ERROR_BODY_BYTES, MAX_REASON_CHARS, AppContext
-from mcp_server.registration import register_tools
+from mcp_server.registration import GrooveMapServer, register_tools
 
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
+    from mcp.server import MCPServer
     from mcp.types import CallToolResult
 
 
@@ -39,7 +39,7 @@ def _server(handler: Callable[[httpx.Request], httpx.Response], *, app_token: st
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=30.0) as client:
             yield AppContext(client=client, base_url=BASE_URL, app_token=app_token)
 
-    server = MCPServer("error-results", lifespan=lifespan)
+    server = GrooveMapServer("error-results", lifespan=lifespan)
     register_tools(server)
     return server
 
@@ -203,7 +203,7 @@ class TestEveryRefusalIsAnError:
     @pytest.mark.parametrize(
         ("tool", "arguments", "expected"),
         [
-            ("search", {"query": "Kraftwerk", "types": "song"}, "Invalid type(s): song"),
+            ("search", {"query": "Kraftwerk", "types": "song"}, "Invalid types: has unknown type(s) song"),
             ("search", {"query": "x" * 501}, "query is too long"),
             ("get_artist_details", {"artist_id": "abc"}, "Invalid artist_id"),
             ("get_genre_details", {"genre_name": "Funk / Soul"}, "Unsupported genre_name"),

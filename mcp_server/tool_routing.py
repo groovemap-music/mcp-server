@@ -1,44 +1,163 @@
 """Argument policy and Catalog API routing for GrooveMap MCP tools."""
 
 import inspect
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import wraps
-from typing import Annotated, Any
+from typing import Annotated, Any, Final, Literal, get_args
 from urllib.parse import quote as url_quote
 
 from common.agent_tools.discovery import validate_media_filter
-from common.events import consent_purposes
 from common.media import family_ids, medium_ids
 from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation, DeclinedElicitation
 from mcp.server.mcpserver import Context  # noqa: TC002 -- identifies injected context to the MCP SDK
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field, PlainValidator, WithJsonSchema
 
 from mcp_server.catalog_api import AppContext, api_get, api_post, api_put, app_context, delegation_error
 from mcp_server.catalog_api import find_path as api_find_path
 
 
-_VALID_ENTITY_TYPES = frozenset({"artist", "genre", "label", "style"})
-_VALID_SEARCH_TYPES = frozenset({"artist", "label", "master", "release"})
+# The closed sets a tool argument can take, as `Literal` types so the published input schema
+# carries each one as an `enum` and the SDK refuses anything else before a handler runs. Each is
+# the producer's own set: `tests/test_argument_rules.py` compares the vocabulary-backed ones
+# (lookup providers, recommendation outcomes, consent purposes) with the vocabularies vendored
+# in `groovemap-runtime`, so a change there fails a test here instead of drifting.
+
+# The entity kinds `/api/trends` and `/api/path` answer for, and the kinds `/api/search`
+# searches. The promoted route contract declares no vocabulary for either yet (see
+# `AWAITING_PRODUCER` in `scripts/check-contracts.py`); these are the producer's own sets at
+# the promoted commit, and the wire tests answer from the same lists.
+EntityType = Literal["artist", "genre", "label", "style"]
+SearchType = Literal["artist", "label", "master", "release"]
+
+# The alias namespaces the producer's public lookup route resolves: the `provider` of each
+# entry in the identifier vocabulary's `alias_namespaces`.
+LookupProvider = Literal["barcode", "catalog_number", "matrix"]
+
+# The four outcomes a client can report against a recommendation it showed: the
+# `recommendation.*` event types bar `recommendation.shown`, which is the impression itself and
+# not an outcome.
+RecommendationOutcome = Literal["opened", "saved", "dismissed", "hidden"]
+
+# The consent purposes in the event vocabulary, the same list the producer's own 422 answers from.
+ConsentPurpose = Literal["product_analytics", "model_training"]
+
+_VALID_ENTITY_TYPES = frozenset(get_args(EntityType))
+_VALID_SEARCH_TYPES = tuple(get_args(SearchType))
+_VALID_LOOKUP_PROVIDERS = frozenset(get_args(LookupProvider))
+_RECOMMENDATION_OUTCOMES: tuple[str, ...] = get_args(RecommendationOutcome)
+_CONSENT_PURPOSES: tuple[str, ...] = get_args(ConsentPurpose)
 _MEDIA_FAMILIES = family_ids()
 _MEDIA_IDS = medium_ids()
 
-# The three alias namespaces the producer's public lookup route can resolve. Kept
-# as a literal here rather than sourced from the producer's vendored `common.identifiers`
-# vocabulary, which this adapter does not depend on; the promoted contract is the only thing
-# tying this set to what the route actually accepts.
-_VALID_LOOKUP_PROVIDERS = frozenset({"barcode", "catalog_number", "matrix"})
 
-# The four outcomes a client can report against a recommendation it showed. The published
-# event vocabulary also carries `recommendation.shown`, which is the impression itself and
-# not an outcome, so this is a narrower set rather than a slice of `event_types()`.
-_RECOMMENDATION_OUTCOMES = ("opened", "saved", "dismissed", "hidden")
+def _lower(value: object) -> object:
+    """Fold a string to lower case before a case-insensitive closed set checks it."""
+    return value.lower() if isinstance(value, str) else value
 
-# The consent vocabulary comes from the runtime rather than a literal here, so this tool and
-# the producer's own 422 are answering from the same list.
-_CONSENT_PURPOSES = consent_purposes()
+
+# A closed-set argument the handler has always read case-insensitively: the schema lists the
+# lower-case spellings, and "Artist" still means "artist".
+_FoldedEntityType = Annotated[EntityType, BeforeValidator(_lower)]
+_FoldedOutcome = Annotated[RecommendationOutcome, BeforeValidator(_lower)]
+
+# The ranges the producer's routes declare (`Query(ge=..., le=...)`): `/api/search` and
+# `/api/collaborators/{artist_id}` take a `limit` of 1-100, `/api/path` a `max_depth` of 1-10.
+_LIMIT_RANGE: Final = (1, 100)
+_DEPTH_RANGE: Final = (1, 10)
+_Limit = Annotated[int, Field(ge=_LIMIT_RANGE[0], le=_LIMIT_RANGE[1])]
+_Depth = Annotated[int, Field(ge=_DEPTH_RANGE[0], le=_DEPTH_RANGE[1])]
+
+# A Discogs id is a positive signed 64-bit integer: at most 19 decimal digits.
+_ID_DIGITS: Final = 19
+_MAX_ID: Final = 2**63 - 1
+_ID_RULE = f"must be a Discogs id: a whole number from 1 to {_MAX_ID}, sent as a number or as a string of at most {_ID_DIGITS} ASCII digits 0-9"
+
+
+def _canonical_id(value: object) -> str:
+    """Return a Discogs id as its canonical ASCII decimal string, or raise `ValueError` naming the rule.
+
+    `str.isdigit()` alone admits every Unicode digit, so "١٢٣" (Arabic-Indic) and "²" passed it
+    and reached the Catalog API as `/api/node/%D9%A1%D9%A2%D9%A3`. Only ASCII digits are an id
+    here, and the length is checked before the value is read as a number, so an overlong string
+    is never parsed. A JSON number is accepted too, and "007" means 7.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        number = value
+    elif isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= _ID_DIGITS:
+        number = int(value)
+    else:
+        raise ValueError(_ID_RULE)
+    if not 1 <= number <= _MAX_ID:
+        raise ValueError(_ID_RULE)
+    return str(number)
+
+
+# The id argument as published: a number or a digit string, read into the canonical string.
+_DiscogsId = Annotated[
+    int | str,
+    PlainValidator(_canonical_id),
+    WithJsonSchema(
+        {
+            "anyOf": [
+                {"type": "integer", "minimum": 1, "maximum": _MAX_ID},
+                {"type": "string", "pattern": "^0*[1-9][0-9]*$", "maxLength": _ID_DIGITS},
+            ]
+        }
+    ),
+]
+
+
+def _id_or_error(value: object, name: str) -> tuple[str, None] | tuple[None, dict[str, Any]]:
+    """The canonical id, or the refusal a direct call gets (the MCP path is refused by the schema)."""
+    try:
+        return _canonical_id(value), None
+    except ValueError as exc:
+        return None, {"error": f"Invalid {name}: {exc}", "detail": "No request was sent to the Catalog API."}
+
+
+def _range_error(value: object, name: str, bounds: tuple[int, int]) -> dict[str, Any] | None:
+    """The refusal for a whole number outside `bounds`, for a direct call; the schema refuses it on the MCP path."""
+    low, high = bounds
+    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+        return None
+    return {"error": f"Invalid {name}: must be a whole number from {low} to {high}", "detail": "No request was sent to the Catalog API."}
+
+
+def _search_types_pattern() -> str:
+    """A JSON Schema (ECMA-262) pattern for a comma-separated list of search types, any case.
+
+    ECMA-262 has no inline case-insensitive flag, so each letter is spelled as a class. Each
+    comma-separated entry is blank or one type, which is exactly what the handler accepts.
+    """
+    spelled = "|".join("".join(f"[{c.upper()}{c}]" if c.isalpha() else re.escape(c) for c in value) for value in _VALID_SEARCH_TYPES)
+    entry = rf"\s*(?:{spelled})?\s*"
+    return rf"^{entry}(?:,{entry})*$"
+
+
+def _search_types_problem(invalid: list[str]) -> str:
+    return f"has unknown type(s) {', '.join(invalid)}; each comma-separated entry must be one of {', '.join(_VALID_SEARCH_TYPES)} (any case)"
+
+
+def _check_search_types(value: object) -> object:
+    """Refuse a `types` string naming anything but the four search types, with the rule spelled out.
+
+    An over-long string is left to the `types` cap, which refuses it without repeating it.
+    """
+    if isinstance(value, str) and len(value) <= _TYPES_CHARS and (invalid := _invalid_search_types(value)):
+        raise ValueError(_search_types_problem(invalid))
+    return value
+
+
+def _requested_search_types(types: str) -> list[str]:
+    return [entity_type.strip().lower() for entity_type in types.split(",") if entity_type.strip()]
+
+
+def _invalid_search_types(types: str) -> list[str]:
+    return [entity_type for entity_type in _requested_search_types(types) if entity_type not in _VALID_SEARCH_TYPES]
 
 
 _Handler = Callable[..., Awaitable[dict[str, Any]]]
@@ -102,9 +221,9 @@ def _capped(**caps: int | _ListCap) -> Callable[[_Handler], _Handler]:
 
 # Per-argument caps, in characters. Closed-set values (types, entity types, providers,
 # outcomes, purposes) only need room for the longest valid spelling; Discogs ids fit in a
-# 64-bit integer (19 digits); impression and item ids are UUIDs. Names and queries get room for
+# signed 64-bit integer (19 digits); impression and item ids are UUIDs. Names and queries get room for
 # any real title or question without letting a megabyte through.
-_ID_CHARS = 20
+_ID_CHARS = _ID_DIGITS
 _CHOICE_CHARS = 32
 _TYPES_CHARS = 64
 _NAME_CHARS = 500
@@ -116,12 +235,12 @@ _FILTER_LIST = _ListCap(items=64, chars=100)
 # Values that, as a route segment, are empty or a dot-segment (RFC 3986 section 5.2.4).
 _NON_SEGMENTS = frozenset({"", ".", ".."})
 
-
-def _validate_numeric_id(value: str, name: str) -> dict[str, Any] | None:
-    """Return the established MCP error shape when an entity ID is not numeric."""
-    if not value.isdigit():
-        return {"error": f"Invalid {name}: must be a numeric string (got {value!r})"}
-    return None
+# `types` as published: a string whose comma-separated entries are each blank or a search type.
+_SearchTypes = Annotated[
+    str,
+    BeforeValidator(_check_search_types),
+    WithJsonSchema({"type": "string", "maxLength": _TYPES_CHARS, "pattern": _search_types_pattern()}),
+]
 
 
 def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple[None, dict[str, Any]]:
@@ -165,10 +284,10 @@ def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple
 async def search(
     ctx: Context[AppContext, Any],
     query: str,
-    types: str = "artist,label,master,release",
+    types: _SearchTypes = "artist,label,master,release",
     media: list[str] | None = None,
     country: list[str] | None = None,
-    limit: int = 20,
+    limit: _Limit = 20,
 ) -> dict[str, Any]:
     """Search the music database across artists, labels, masters, and releases.
 
@@ -194,20 +313,16 @@ async def search(
             country are still included. Values are matched exactly as the catalog stores them,
             which for Discogs data means country names rather than ISO codes. Blank values
             are ignored.
-        limit: Maximum results to return, clamped to 1-100 (default 20).
+        limit: Maximum results to return, a whole number from 1-100 (default 20). A value outside
+            that range is refused with an error.
     """
-    requested = [entity_type.strip().lower() for entity_type in types.split(",") if entity_type.strip()]
-    if not requested:
-        requested = list(_VALID_SEARCH_TYPES)
-    invalid = [entity_type for entity_type in requested if entity_type not in _VALID_SEARCH_TYPES]
-    if invalid:
-        return {"error": f"Invalid type(s): {', '.join(invalid)}. Valid: {', '.join(_VALID_SEARCH_TYPES)}"}
+    if invalid := _invalid_search_types(types):
+        return {"error": f"Invalid types: {_search_types_problem(invalid)}", "detail": "No request was sent to the Catalog API."}
+    if error := _range_error(limit, "limit", _LIMIT_RANGE):
+        return error
+    requested = _requested_search_types(types) or list(_VALID_SEARCH_TYPES)
 
-    params: dict[str, Any] = {
-        "q": query,
-        "types": ",".join(requested),
-        "limit": min(max(limit, 1), 100),
-    }
+    params: dict[str, Any] = {"q": query, "types": ",".join(requested), "limit": limit}
     if media:
         try:
             params["media"] = validate_media_filter(media)
@@ -227,7 +342,7 @@ search.__doc__ = (search.__doc__ or "").format(families=", ".join(_MEDIA_FAMILIE
 @_capped(artist_id=_ID_CHARS)
 async def get_artist_details(
     ctx: Context[AppContext, Any],
-    artist_id: str,
+    artist_id: _DiscogsId,
 ) -> dict[str, Any]:
     """Get detailed information about an artist.
 
@@ -235,17 +350,19 @@ async def get_artist_details(
     Use 'search' first to find the artist's ID.
 
     Args:
-        artist_id: The Discogs artist ID: digits only, at most 20 characters, as a string. Anything else returns an error.
+        artist_id: The Discogs artist ID, a whole number from 1 up: a JSON number, or a string of at most
+            19 ASCII digits. Anything else returns an error.
     """
-    if error := _validate_numeric_id(artist_id, "artist_id"):
+    node_id, error = _id_or_error(artist_id, "artist_id")
+    if error:
         return error
-    return await api_get(app_context(ctx), f"/api/node/{artist_id}", {"type": "artist"})
+    return await api_get(app_context(ctx), f"/api/node/{node_id}", {"type": "artist"})
 
 
 @_capped(label_id=_ID_CHARS)
 async def get_label_details(
     ctx: Context[AppContext, Any],
-    label_id: str,
+    label_id: _DiscogsId,
 ) -> dict[str, Any]:
     """Get detailed information about a record label.
 
@@ -253,17 +370,19 @@ async def get_label_details(
     Use 'search' first to find the label's ID.
 
     Args:
-        label_id: The Discogs label ID: digits only, at most 20 characters, as a string. Anything else returns an error.
+        label_id: The Discogs label ID, a whole number from 1 up: a JSON number, or a string of at most
+            19 ASCII digits. Anything else returns an error.
     """
-    if error := _validate_numeric_id(label_id, "label_id"):
+    node_id, error = _id_or_error(label_id, "label_id")
+    if error:
         return error
-    return await api_get(app_context(ctx), f"/api/node/{label_id}", {"type": "label"})
+    return await api_get(app_context(ctx), f"/api/node/{node_id}", {"type": "label"})
 
 
 @_capped(release_id=_ID_CHARS)
 async def get_release_details(
     ctx: Context[AppContext, Any],
-    release_id: str,
+    release_id: _DiscogsId,
 ) -> dict[str, Any]:
     """Get detailed information about a release (album, single, etc.).
 
@@ -285,11 +404,13 @@ async def get_release_details(
     find the release's ID.
 
     Args:
-        release_id: The Discogs release ID: digits only, at most 20 characters, as a string. Anything else returns an error.
+        release_id: The Discogs release ID, a whole number from 1 up: a JSON number, or a string of at most
+            19 ASCII digits. Anything else returns an error.
     """
-    if error := _validate_numeric_id(release_id, "release_id"):
+    node_id, error = _id_or_error(release_id, "release_id")
+    if error:
         return error
-    return await api_get(app_context(ctx), f"/api/node/{release_id}", {"type": "release"})
+    return await api_get(app_context(ctx), f"/api/node/{node_id}", {"type": "release"})
 
 
 @_capped(genre_name=_NAME_CHARS)
@@ -338,10 +459,10 @@ async def get_style_details(
 async def find_path(
     ctx: Context[AppContext, Any],
     from_name: str,
-    from_type: str,
+    from_type: _FoldedEntityType,
     to_name: str,
-    to_type: str,
-    max_depth: int = 10,
+    to_type: _FoldedEntityType,
+    max_depth: _Depth = 10,
 ) -> dict[str, Any]:
     """Find the shortest path between two entities in the knowledge graph.
 
@@ -354,7 +475,8 @@ async def find_path(
         from_type: Type of starting entity: one of artist, genre, label, style (case-insensitive).
         to_name: Exact name of the destination entity, at most 500 characters.
         to_type: Type of destination entity: one of artist, genre, label, style (case-insensitive).
-        max_depth: Maximum path length to search, clamped to 1-10 (default 10).
+        max_depth: Maximum path length to search, a whole number from 1-10 (default 10). A value
+            outside that range is refused with an error.
     """
     from_type_lower = from_type.lower()
     to_type_lower = to_type.lower()
@@ -362,6 +484,8 @@ async def find_path(
         return {"error": f"Invalid from_type: {from_type}. Must be one of: {', '.join(sorted(_VALID_ENTITY_TYPES))}"}
     if to_type_lower not in _VALID_ENTITY_TYPES:
         return {"error": f"Invalid to_type: {to_type}. Must be one of: {', '.join(sorted(_VALID_ENTITY_TYPES))}"}
+    if error := _range_error(max_depth, "max_depth", _DEPTH_RANGE):
+        return error
 
     return await api_find_path(
         app_context(ctx),
@@ -369,7 +493,7 @@ async def find_path(
         from_type=from_type_lower,
         to_name=to_name,
         to_type=to_type_lower,
-        max_depth=min(max(int(max_depth) if str(max_depth).lstrip("-").isdigit() else 10, 1), 10),
+        max_depth=max_depth,
     )
 
 
@@ -377,7 +501,7 @@ async def find_path(
 async def get_trends(
     ctx: Context[AppContext, Any],
     name: str,
-    entity_type: str = "artist",
+    entity_type: _FoldedEntityType = "artist",
 ) -> dict[str, Any]:
     """Get the release timeline for an entity (releases per year).
 
@@ -408,8 +532,8 @@ async def get_graph_stats(ctx: Context[AppContext, Any]) -> dict[str, Any]:
 @_capped(artist_id=_ID_CHARS)
 async def get_collaborators(
     ctx: Context[AppContext, Any],
-    artist_id: str,
-    limit: int = 20,
+    artist_id: _DiscogsId,
+    limit: _Limit = 20,
 ) -> dict[str, Any]:
     """Find artists who collaborate with a given artist through shared releases.
 
@@ -417,16 +541,17 @@ async def get_collaborators(
     data showing when collaborations occurred.
 
     Args:
-        artist_id: The Discogs artist ID: digits only, at most 20 characters, as a string. Use 'search' to find it.
-        limit: Maximum collaborators to return, clamped to 1-100 (default 20).
+        artist_id: The Discogs artist ID, a whole number from 1 up: a JSON number, or a string of at
+            most 19 ASCII digits. Use 'search' to find it.
+        limit: Maximum collaborators to return, a whole number from 1-100 (default 20). A value
+            outside that range is refused with an error.
     """
-    if error := _validate_numeric_id(artist_id, "artist_id"):
+    node_id, error = _id_or_error(artist_id, "artist_id")
+    if error:
         return error
-    return await api_get(
-        app_context(ctx),
-        f"/api/collaborators/{artist_id}",
-        {"limit": min(max(limit, 1), 100)},
-    )
+    if error := _range_error(limit, "limit", _LIMIT_RANGE):
+        return error
+    return await api_get(app_context(ctx), f"/api/collaborators/{node_id}", {"limit": limit})
 
 
 async def get_genre_tree(ctx: Context[AppContext, Any]) -> dict[str, Any]:
@@ -466,7 +591,7 @@ async def nlq_query(
 @_capped(provider=_CHOICE_CHARS, value=_LOOKUP_VALUE_CHARS)
 async def lookup_release(
     ctx: Context[AppContext, Any],
-    provider: str,
+    provider: LookupProvider,
     value: str,
 ) -> dict[str, Any]:
     """Resolve a catalogue identifier to the release(s) that carry it.
@@ -501,7 +626,7 @@ async def record_recommendation_outcome(
     ctx: Context[AppContext, Any],
     impression_id: str,
     item_id: str,
-    outcome: str,
+    outcome: _FoldedOutcome,
 ) -> dict[str, Any]:
     """Report what the collector did with a recommendation that was shown to them.
 
@@ -630,7 +755,7 @@ def _grant_refusal(confirmation: _GrantAnswer | None) -> dict[str, Any] | None:
 @_capped(purpose=_CHOICE_CHARS)
 async def set_consent(
     ctx: Context[AppContext, Any],
-    purpose: str,
+    purpose: ConsentPurpose,
     granted: bool,
     confirmation: Annotated[_GrantAnswer | None, Resolve(_ask_to_confirm_grant)] = None,
 ) -> dict[str, Any]:
