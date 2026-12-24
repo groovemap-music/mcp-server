@@ -23,3 +23,25 @@ def test_rejects_private_and_stray_paths():
         "x-1/notes.txt",
     ]
     assert check_sdist.violations(members) == [m.split("/", 1)[1] for m in members]
+
+
+CLASSIFIER = ["Typing :: Typed"]
+
+
+def test_typed_classifier_with_marker_in_both_archives_passes():
+    assert check_sdist.typing_violations(CLASSIFIER, ["x-1", "x-1/mcp_server/py.typed"], ["mcp_server/py.typed"]) == []
+
+
+def test_typed_classifier_without_marker_fails_for_each_archive():
+    problems = check_sdist.typing_violations(CLASSIFIER, ["x-1/mcp_server/server.py"], ["mcp_server/server.py"])
+    assert len(problems) == 2
+    assert any("sdist" in p for p in problems)
+    assert any("wheel" in p for p in problems)
+
+
+def test_marker_without_classifier_fails():
+    assert check_sdist.typing_violations([], [], ["mcp_server/py.typed"])
+
+
+def test_no_classifier_and_no_marker_passes():
+    assert check_sdist.typing_violations([], ["x-1/mcp_server/a.py"], ["mcp_server/a.py"]) == []
