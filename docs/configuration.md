@@ -163,8 +163,9 @@ send an accepted `Host`. The bearer token is the access control. See
 `shutdown_telemetry()` before exiting, in both `stdio` and Streamable HTTP transport. One call
 installs both a `MeterProvider` and a `TracerProvider`, and the matching shutdown force-flushes
 and shuts down both, so a stdio session that ends the moment its client disconnects still
-exports its last metrics and its last spans. Only standard OpenTelemetry environment variables
-configure it — there is no GrooveMap-specific telemetry setting:
+exports its last metrics and its last spans. That exit flush is bounded by
+`GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` (see [the exit flush](#the-exit-flush)); every other
+setting is a standard OpenTelemetry environment variable:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
@@ -181,6 +182,8 @@ configure it — there is no GrooveMap-specific telemetry setting:
 | `OTEL_SERVICE_NAME` | `service.name`, overriding the `mcp-server` default | `mcp-server` |
 | `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes, for example `service.namespace=groovemap,deployment.environment.name=dev` | empty |
 | `OTEL_SEMCONV_STABILITY_OPT_IN` | HTTP semantic-convention selection | `http` |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | Seconds one export may take, retries included, over the whole run | `10` (SDK default) |
+| `GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` | Seconds the exit path waits for the last spans and metrics; `0` drops them without waiting | `2` |
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` unset (the default for local development), the server
 installs no-op meter and tracer providers and starts and behaves exactly as it would without
@@ -190,6 +193,31 @@ no spans at all.
 
 Both signals are pushed over OTLP/HTTP-protobuf, never scraped: this server does not expose a
 `/metrics` endpoint.
+
+### The exit flush
+
+The exit flush runs on its own thread, and `main()` waits for it at most
+`GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` seconds (default `2`). The same value goes to
+`shutdown_telemetry` as the providers' flush and shutdown timeout. A separate bound is needed
+because that timeout does not cap the whole shutdown: the SDK's batch span processor ignores
+its flush timeout, the tracer provider's shutdown takes none, and each OTLP export retries with
+backoff for up to `OTEL_EXPORTER_OTLP_TIMEOUT`. With the collector down, a stdio session used to
+take about 25 seconds to exit after its client closed stdin.
+
+When the collector answers in time, nothing changes. When it does not, the unsent spans and
+metrics are dropped and the process exits. The SDK's own interpreter-exit hooks are
+unregistered first, because they would rerun the same retrying export. In both cases the SDK's
+per-attempt warnings stay off stderr, and a failed flush is reported in one line:
+
+```text
+groovemap-mcp: telemetry could not be flushed within 2s, so unsent spans and metrics were dropped (...)
+```
+
+`OTEL_EXPORTER_OTLP_TIMEOUT` is left at the SDK default because it caps every export the
+server makes while it runs, not only the last one. Raise
+`GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` for a collector that is slow to answer; set it to `0`
+to never wait at exit. A value that is not a non-negative number is reported once at startup,
+and the default is used.
 
 ### Metrics
 

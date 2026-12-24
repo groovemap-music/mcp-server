@@ -67,6 +67,9 @@ against a loopback HTTP stand-in built from `routes.json`.
   token. The token reaches it from the lifespan state and never from a tool argument.
 - `mcp_server.telemetry` owns adapter tool metrics and handler spans. Runtime telemetry setup, HTTP
   instrumentation, and shutdown remain at the composition root.
+- `mcp_server.telemetry_exit` bounds the exit-time telemetry flush by
+  `GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT`, so a collector that is down cannot hold a finished
+  session open, and reduces the SDK's retry warnings to one stderr line.
 - [`python-libraries`](https://github.com/groovemap-music/python-libraries/tree/main/agent-tools)
   owns framework-neutral `groovemap-agent-tools` behavior shared with other consumers.
 - [`catalog-api`](https://github.com/groovemap-music/catalog-api) owns HTTP route policy,

@@ -13,6 +13,7 @@ from mcp.server import MCPServer
 
 from mcp_server.catalog_api import AppContext, probe_catalog_api, redact_url
 from mcp_server.registration import register_tools, withdraw_delegated_tools
+from mcp_server.telemetry_exit import flush_telemetry_on_exit, shutdown_timeout_from_env
 from mcp_server.transport import HttpSettingsError, http_settings_from_env, register_health_route, run_transport, select_transport
 
 
@@ -121,11 +122,13 @@ def main() -> None:
             settings = http_settings_from_env(environ)
         except HttpSettingsError as error:
             sys.exit(f"groovemap-mcp: {error}")
+    shutdown_timeout_s = shutdown_timeout_from_env(environ)
     setup_telemetry("mcp-server")
     try:
         run_transport(mcp, transport, settings)
     finally:
-        shutdown_telemetry()
+        # Bounded: a collector that is down must not hold a finished session open.
+        flush_telemetry_on_exit(shutdown_telemetry, shutdown_timeout_s)
 
 
 if __name__ == "__main__":

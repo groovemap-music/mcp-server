@@ -319,7 +319,7 @@ class TestMainTelemetryLifecycle:
         monkeypatch.setattr(server.sys, "argv", ["groovemap-mcp"])
         calls: list[str] = []
         monkeypatch.setattr(server, "setup_telemetry", lambda name: calls.append(f"setup:{name}"))
-        monkeypatch.setattr(server, "shutdown_telemetry", lambda: calls.append("shutdown"))
+        monkeypatch.setattr(server, "shutdown_telemetry", lambda _timeout_s: calls.append("shutdown"))
         monkeypatch.setattr(server.mcp, "run", lambda **kwargs: calls.append(f"run:{kwargs.get('transport')}"))
 
         server.main()
@@ -333,7 +333,7 @@ class TestMainTelemetryLifecycle:
         monkeypatch.setattr(server.sys, "argv", ["groovemap-mcp"])
         calls: list[str] = []
         monkeypatch.setattr(server, "setup_telemetry", lambda name: calls.append(f"setup:{name}"))
-        monkeypatch.setattr(server, "shutdown_telemetry", lambda: calls.append("shutdown"))
+        monkeypatch.setattr(server, "shutdown_telemetry", lambda _timeout_s: calls.append("shutdown"))
 
         def _raise(**kwargs: Any) -> None:
             raise RuntimeError("client disconnected")
@@ -353,7 +353,7 @@ class TestMainTelemetryLifecycle:
             monkeypatch.delenv(name, raising=False)
         calls: list[str] = []
         monkeypatch.setattr(server, "setup_telemetry", lambda name: calls.append(f"setup:{name}"))
-        monkeypatch.setattr(server, "shutdown_telemetry", lambda: calls.append("shutdown"))
+        monkeypatch.setattr(server, "shutdown_telemetry", lambda _timeout_s: calls.append("shutdown"))
         monkeypatch.setattr(server, "run_transport", lambda _mcp, transport, _settings: calls.append(f"run:{transport}"))
 
         server.main()
