@@ -57,7 +57,7 @@ hygiene *args:
     fi
     exec python3 -I -B "$script" "$@"
 
-ci-check: source-check typecheck protocol-check automation-check bump-preview
+ci-check: source-check typecheck protocol-check automation-check bump-preview sdist-check
 
 check: ci-check secret-scan coverage build install-check license-check (hygiene "--base" "origin/main")
 
@@ -91,6 +91,10 @@ prepare-image: build prepare-library-wheels
 image: prepare-image
     bash scripts/build-image.sh
     bash scripts/check-image.sh
+
+# Fails if the sdist holds anything outside its allow list (private tracker state, env files, caches).
+sdist-check:
+    uv run python scripts/check-sdist.py
 
 install-check: build
     bash scripts/install-check.sh
