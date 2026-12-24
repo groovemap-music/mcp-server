@@ -1,11 +1,14 @@
 """Validate the repository-owned CI, release, and container contracts."""
 
+import importlib.util
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CI_AUTOMATION_REVISION = "233a6a1d2c29f8c8fe6a7c36b19dc385936a044c"
-RELEASE_AUTOMATION_REVISION = "233a6a1d2c29f8c8fe6a7c36b19dc385936a044c"
+_spec = importlib.util.spec_from_file_location("verify_automation_pin", ROOT / "scripts" / "verify-automation-pin.py")
+assert _spec is not None and _spec.loader is not None
+pin_verifier = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pin_verifier)
 PYTHON_LIBRARIES_REVISION = "a81314453ac6d72870d415567d0fac330e5a9278"
 
 
@@ -24,13 +27,20 @@ dependabot = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
 dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 justfile = (ROOT / "Justfile").read_text(encoding="utf-8")
 
+# Pins are checked by shape only, so a Dependabot bump to the next release needs no edit here.
+# Tag-to-commit verification needs the network and runs in the "Automation pin" job and `just hygiene --fetch`.
+ci_pins = pin_verifier.parse_workflow("ci.yml", ci)
+release_pins = pin_verifier.parse_workflow("release.yml", release)
+assert [p[1] for p in ci_pins] == ["reusable-ci.yml"], ci_pins
+assert [p[1] for p in release_pins] == ["reusable-release.yml"], release_pins
+
 require(
     ci,
     "  pull_request:\n",
     "  push:\n    branches: [main]\n",
     "  schedule:\n",
     "  workflow_dispatch:\n",
-    f"uses: groovemap-music/automation/.github/workflows/reusable-ci.yml@{CI_AUTOMATION_REVISION}",
+    "uses: groovemap-music/automation/.github/workflows/reusable-ci.yml@",
     "language: python",
     "check-command: just ci-check",
     "coverage-command: just coverage",
@@ -44,6 +54,18 @@ require(
     "CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}",
 )
 
+# The caller-owned "Automation pin" job: a plain runner job beside the reusable one, never routed through it.
+require(
+    ci,
+    "\n  automation-pin:\n    name: Automation pin\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n",
+    "        run: python3 -I -B scripts/verify-automation-pin.py\n",
+)
+pin_job = ci[ci.index("\n  automation-pin:\n") :]
+assert "secrets" not in pin_job and "setup-" not in pin_job, "the Automation pin job takes no secrets and no setup actions"
+assert pin_job.count("uses:") == 1, "the Automation pin job's only action is actions/checkout"
+assert "automation-pin" not in ci[: ci.index("\n  automation-pin:\n")].split("\njobs:\n")[1], "Automation pin is its own job"
+
 require(
     justfile,
     "source-check: format-check lint docs-check contract-check",
@@ -56,9 +78,9 @@ require(
     "coverage: test",
     "setup:\n    just hygiene --fetch\n    uv sync --dev --frozen\n",
     'check: ci-check secret-scan coverage build install-check license-check (hygiene "--base" "origin/main")\n',
-    # The recipe is automation's documented "Run publication hygiene locally" recipe, copied unchanged.
     "hygiene *args:\n    #!/usr/bin/env bash\n    set -euo pipefail\n    set -- {{args}}\n",
-    'pin="$(cat .github/workflows/*.yml | sed -nE ',
+    'pin="$(python3 -I -B scripts/verify-automation-pin.py --print-pin reusable-ci.yml)"\n',
+    "python3 -I -B scripts/verify-automation-pin.py\n        mkdir -p",
     'exec python3 -I -B "$script" "$@"\n',
     "audit:\n",
     # Audit the hashed lock export, so a stale local .venv can neither hide nor invent findings.
@@ -78,7 +100,7 @@ require(
     "  attestations: write",
     "  id-token: write",
     "  packages: write",
-    f"uses: groovemap-music/automation/.github/workflows/reusable-release.yml@{RELEASE_AUTOMATION_REVISION}",
+    "uses: groovemap-music/automation/.github/workflows/reusable-release.yml@",
     "repository-name: mcp-server",
     "release-command: just release-dry-run",
     "publish-image: true",

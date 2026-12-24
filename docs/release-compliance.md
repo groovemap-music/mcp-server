@@ -38,9 +38,25 @@ flowchart TD
 ## Automation
 
 The thin CI and release callers pin `groovemap-music/automation` by a reviewed forty-character
-commit: `ci.yml` pins `reusable-ci.yml` and `release.yml` pins `reusable-release.yml`, both at
-`233a6a1d2c29f8c8fe6a7c36b19dc385936a044c`. Moving a pin means moving both callers, the expected
-revision in `scripts/check-automation.py`, and this note together. CI runs for pushes to `main`,
+commit and its release tag, written exactly `@<40 lowercase hex> # vX.Y.Z`: `ci.yml` pins
+`reusable-ci.yml` and `release.yml` pins `reusable-release.yml`, both at the same release
+(currently `8e00573c94eac5e4f9a5cad6b989b51f6572fde5 # v0.1.0`). Dependabot moves the pin release
+by release. `scripts/check-automation.py` checks only the shape of the pin, so a bump needs no
+other edit.
+
+`scripts/verify-automation-pin.py` proves that each pinned SHA is the commit its tag peels to. It
+asks `git ls-remote` for `refs/tags/vX.Y.Z` and `refs/tags/vX.Y.Z^{}` in `groovemap-music/automation`
+only, and never resolves the SHA itself, which would also accept a fork commit. It fails closed on
+any automation reference that is not exactly that shape, and on backslashes, carriage returns, and
+quoted, flow, or anchored `uses:` syntax. `just hygiene --fetch` runs it before fetching any
+automation code, and the caller-owned `Automation pin` job in `ci.yml` runs it on every pull request
+with `contents: read`, no secrets, and no setup actions. It stays out of `just check`, which is offline.
+
+The repository ruleset must list `Automation pin` as a required status check, next to the
+reusable CI checks. That is a repository setting that the operator changes. `.github/CODEOWNERS`
+covers `.github/workflows/` and the verifier.
+
+CI runs for pushes to `main`,
 ordinary and Dependabot-authored pull requests, manual dispatches, and weekly scheduled
 validation. Every pull request uses one required job graph;
 there is no actor-specific skip or reduced dependency-update path.
