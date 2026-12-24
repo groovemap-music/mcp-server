@@ -1,5 +1,6 @@
 """CLI transport selection, Streamable HTTP bind settings and bearer token, and dispatch."""
 
+import argparse
 import hmac
 from collections.abc import Mapping, Sequence  # noqa: TC003 -- keeps the parser's accepted input explicit
 from dataclasses import dataclass, field
@@ -190,19 +191,42 @@ def register_health_route(server: MCPServer) -> None:
     server.custom_route(HEALTH_PATH, methods=["GET"], include_in_schema=False)(health)
 
 
-def select_transport(arguments: Sequence[str]) -> Transport:
-    """Parse the established transport flags, falling back to stdio."""
-    selected = "stdio"
-    for index, argument in enumerate(arguments):
-        if argument in ("--transport", "-t") and index < len(arguments) - 1:
-            selected = arguments[index + 1]
-            break
-        if argument.startswith("--transport="):
-            selected = argument.split("=", 1)[1]
-            break
-    if selected == "streamable-http":
-        return "streamable-http"
-    return "stdio"
+TRANSPORTS: tuple[Transport, ...] = ("stdio", "streamable-http")
+
+_HELP_EPILOG = f"""\
+environment (Streamable HTTP listener only):
+  MCP_HOST                 address to bind (default {DEFAULT_HOST}); a non-loopback address needs a token
+  MCP_PORT                 TCP port, 1-65535 (default {DEFAULT_PORT})
+  MCP_ALLOWED_HOSTS        comma-separated extra Host values to accept
+  MCP_ALLOWED_ORIGINS      comma-separated extra Origin values to accept
+  {TOKEN_VARIABLE}            bearer token every request except GET /health must present
+  {TOKEN_VARIABLE}_FILE       file holding that token (wins over {TOKEN_VARIABLE})
+
+environment (all transports):
+  API_BASE_URL             Catalog API base URL the tools call
+  GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT  seconds to wait for the telemetry flush at exit
+
+The transport is chosen only by --transport; there is no environment variable for it.
+"""
+
+
+def build_parser(version: str) -> argparse.ArgumentParser:
+    """Build the command-line parser; ``--help`` and ``--version`` print to stdout and exit 0."""
+    parser = argparse.ArgumentParser(
+        prog="groovemap-mcp",
+        description="GrooveMap MCP server. Serves MCP over stdio unless --transport says otherwise.",
+        epilog=_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("-t", "--transport", choices=TRANSPORTS, default="stdio", help="transport to serve (default: %(default)s)")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
+    return parser
+
+
+def select_transport(arguments: Sequence[str], version: str = "unknown") -> Transport:
+    """Parse the command line. A bad option or transport exits 2 with usage on stderr."""
+    selected: Transport = build_parser(version).parse_args(arguments).transport
+    return selected
 
 
 def run_transport(server: MCPServer, transport: Transport, settings: HttpSettings | None = None) -> None:

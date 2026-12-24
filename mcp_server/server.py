@@ -11,6 +11,7 @@ import structlog
 from common import instrument_httpx, setup_telemetry, shutdown_telemetry, start_event_loop_monitor
 from mcp.server import MCPServer
 
+from mcp_server import __version__
 from mcp_server.catalog_api import AppContext, probe_catalog_api, redact_url
 from mcp_server.registration import register_tools, withdraw_delegated_tools
 from mcp_server.telemetry_exit import flush_telemetry_on_exit, shutdown_timeout_from_env
@@ -115,7 +116,7 @@ register_health_route(mcp)
 
 def main() -> None:
     """Run the configured MCP transport, with telemetry bracketing its lifecycle."""
-    transport = select_transport(sys.argv[1:])
+    transport = select_transport(sys.argv[1:], __version__)
     settings = None
     if transport == "streamable-http":
         try:

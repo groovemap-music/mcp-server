@@ -1457,9 +1457,15 @@ class TestMain:
             main()
             assert run_transport.call_args.args[1] == "streamable-http"
 
-    def test_main_invalid_transport_falls_back_to_stdio(self):
+    def test_main_invalid_transport_exits_2_without_serving(self, capsys):
         from mcp_server.server import main
 
-        with patch("mcp_server.server.mcp") as mock_mcp, patch("sys.argv", ["groovemap-mcp", "--transport", "invalid"]):
+        with (
+            patch("mcp_server.server.mcp") as mock_mcp,
+            patch("sys.argv", ["groovemap-mcp", "--transport", "invalid"]),
+            pytest.raises(SystemExit) as exit_info,
+        ):
             main()
-            mock_mcp.run.assert_called_once_with(transport="stdio")
+        assert exit_info.value.code == 2
+        mock_mcp.run.assert_not_called()
+        assert "usage:" in capsys.readouterr().err
