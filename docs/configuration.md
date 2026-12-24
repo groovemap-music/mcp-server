@@ -92,7 +92,11 @@ implement, and [transports and security](security.md) for the boundary this adap
 | --- | --- |
 | no transport flag | `stdio` |
 | `--transport streamable-http`, `-t streamable-http`, or `--transport=streamable-http` | Streamable HTTP |
-| a missing or unsupported transport value | Falls back to `stdio` |
+| `--help` / `--version` | Print usage (with the environment settings) or the version, then exit 0 without starting a server |
+| an unknown option, or a transport value other than `stdio` or `streamable-http` | Usage on stderr, exit 2; nothing is started |
+
+The flag is the only way to choose the transport: there is no environment variable for it. Everything
+before the protocol starts, other than `--help` and `--version` output, stays off stdout, which is the stdio protocol channel.
 
 Streamable HTTP keeps the SDK's path `/mcp`, stateful sessions, and streaming responses.
 
