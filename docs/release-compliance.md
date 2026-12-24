@@ -24,6 +24,11 @@ flowchart TD
   dependency licenses, secret scans, publication hygiene, and version consistency. Publication
   hygiene runs the script fetched by `just setup` from the `reusable-ci.yml` revision that
   `ci.yml` pins, the same script CI runs.
+- The version and changelog come from commit subjects alone (the `cz_subject_conventional_commits`
+  rule in `tools/commitizen-rule`, a dev-only package installed by `just setup`), so text quoted in a
+  commit body, such as the upstream release notes in a Dependabot squash merge, cannot bump the
+  version. Mark a breaking change with `!` in the subject. `just bump-preview` fails when the
+  release it would cut has an empty changelog section.
 - `just audit` checks every dependency pinned in `uv.lock`, read from a hashed export rather than the local virtual environment, for known vulnerabilities.
 - `just image` builds and inspects the repository-named non-root image with its exact source
   revision and MIT license metadata.

@@ -45,6 +45,7 @@ dev = [
     "build>=1.6.1",
     "commitizen>=4.19.2",
     "cyclonedx-bom>=7.5.0",
+    "groovemap-commitizen-rule",
     "mypy>=2.4.0",
     "pip-audit>=2.10.1",
     "pip-licenses>=5.5.5",
@@ -65,6 +66,8 @@ exclude-newer = "7 days"
 exclude-newer-package = { meteorjson = "2026-12-10T00:00:00Z" }
 
 [tool.uv.sources]
+# The Commitizen rule [tool.commitizen] names; a dev-only local package, never shipped in the wheel.
+groovemap-commitizen-rule = { path = "tools/commitizen-rule", editable = true }
 groovemap-agent-tools = { git = "https://github.com/groovemap-music/python-libraries.git", rev = "a81314453ac6d72870d415567d0fac330e5a9278", subdirectory = "agent-tools" }
 groovemap-runtime = { git = "https://github.com/groovemap-music/python-libraries.git", rev = "a81314453ac6d72870d415567d0fac330e5a9278" }
 
@@ -126,7 +129,10 @@ exclude_lines = [
 ]
 
 [tool.commitizen]
-name = "cz_conventional_commits"
+# Conventional Commits read from each commit's subject only, so text quoted in a body (such as the
+# upstream release notes in a Dependabot squash merge) cannot bump the version. Mark a breaking
+# change with `!` in the subject. See tools/commitizen-rule.
+name = "cz_subject_conventional_commits"
 version_provider = "uv"
 version_scheme = "pep440"
 version_files = ["mcp_server/__init__.py:__version__"]
