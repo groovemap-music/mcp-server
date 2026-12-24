@@ -3,7 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, overload
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -234,7 +234,30 @@ def _timeout_cause(app: AppContext, exc: httpx.TimeoutException) -> str:
     return "the Catalog API did not answer in time"
 
 
+# The most of a reply that is not a JSON object that the error quotes back, in characters.
+MAX_PREVIEW_CHARS = 80
+
+
+def _not_an_object(app: AppContext, path: str, data: object) -> dict[str, Any]:
+    """Map a JSON reply that is not an object to an error naming its type and a short preview.
+
+    Every promoted route answers with an object, so a list, string, number or null means the
+    producer or something in front of it is misbehaving. The preview is the reply itself,
+    truncated, with the configured base URL masked in case the reply quotes it.
+    """
+    kind = "null" if data is None else type(data).__name__
+    preview = _cap(_mask_base_url(json.dumps(data), app), MAX_PREVIEW_CHARS)
+    logger.error("API reply was not a JSON object", route=path, reply_type=kind)
+    return {"error": f"API returned a JSON {kind} where an object was expected: {preview}", "route": path}
+
+
 async def _call(app: AppContext, method: str, path: str, **request: Any) -> dict[str, Any]:
+    """Send one promoted Catalog API request; see `_send`. A reply that is not an object is an error."""
+    reply = await _send(app, method, path, null_ok=False, **request)
+    return reply if reply is not None else _not_an_object(app, path, None)
+
+
+async def _send(app: AppContext, method: str, path: str, *, null_ok: bool, **request: Any) -> dict[str, Any] | None:
     """Send one promoted Catalog API request and map its reply or failure to a tool result.
 
     Each verb helper passes its own request keywords, and the per-route authorization
@@ -258,11 +281,16 @@ async def _call(app: AppContext, method: str, path: str, **request: Any) -> dict
             body = await _read_bounded(response, MAX_RESPONSE_BYTES)
             content_type = response.headers.get("content-type", "")
         try:
-            return json.loads(body)  # type: ignore[no-any-return]
+            data = json.loads(body)
         except ValueError:
             media_type = _cap(content_type.split(";", 1)[0].strip(), 100) or "no content type"
             logger.error("API reply was not JSON", route=path, content_type=media_type)
             return {"error": f"API returned a reply that is not JSON ({media_type})", "route": path}
+        if data is None and null_ok:
+            return None
+        if not isinstance(data, dict):
+            return _not_an_object(app, path, data)
+        return data
     except ResponseTooLargeError as exc:
         logger.error("API response too large", route=path, limit_bytes=exc.limit)
         return {
@@ -313,8 +341,18 @@ async def probe_catalog_api(app: AppContext) -> bool:
     return False
 
 
-async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Call a promoted Catalog API GET route and preserve its JSON/error mapping."""
+@overload
+async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]: ...
+@overload
+async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None, *, null_ok: bool) -> dict[str, Any] | None: ...
+async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None, *, null_ok: bool = False) -> dict[str, Any] | None:
+    """Call a promoted Catalog API GET route and preserve its JSON/error mapping.
+
+    `null_ok` is for a route whose documented answer for "nothing found" is JSON `null`
+    (the path search); any other reply that is not an object is an error.
+    """
+    if null_ok:
+        return await _send(app, "GET", path, null_ok=True, params=params)
     return await _call(app, "GET", path, params=params)
 
 
@@ -346,6 +384,7 @@ async def find_path(app: AppContext, **kwargs: Any) -> dict[str, Any]:
                 "to_type": params.get("to_type", ""),
                 "max_depth": params.get("max_depth", 10),
             },
+            null_ok=True,
         )
 
     return await agent_tools.find_path(

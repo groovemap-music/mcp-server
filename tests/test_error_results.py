@@ -267,3 +267,33 @@ class TestProducerReasonParsing:
 
         assert _timeout_cause(app, httpx.TimeoutException("")) == "the Catalog API did not answer in time"
         assert _timeout_cause(app, httpx.ReadTimeout("")) == "the Catalog API sent no reply"
+
+
+class TestRepliesThatAreNotObjects:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "kind", "preview"),
+        [("[1, 2, 3]", "list", "[1, 2, 3]"), ('"oops"', "str", '"oops"'), ("null", "null", "null")],
+    )
+    @pytest.mark.parametrize(("tool", "arguments", "route"), [("get_graph_stats", {}, "/api/graph/stats"), ("get_genre_tree", {}, "/api/genre-tree")])
+    async def test_the_error_names_the_route_and_what_came_back(
+        self, tool: str, arguments: dict[str, Any], route: str, body: str, kind: str, preview: str
+    ) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+        result = await _call(handler, tool, arguments)
+
+        assert result.is_error is True
+        assert _payload(result) == {"error": f"API returned a JSON {kind} where an object was expected: {preview}", "route": route}
+
+    @pytest.mark.asyncio
+    async def test_a_long_reply_is_truncated_and_never_quotes_credentials(self) -> None:
+        body = json.dumps([f"{BASE_URL}/x", "y" * 500])
+        result = await _call(lambda _request: httpx.Response(200, content=body), "get_graph_stats", {})
+
+        text = _payload(result)["error"]
+        assert result.is_error is True
+        assert "hunter2" not in text
+        assert len(text) < 200
+        assert text.endswith("…")
