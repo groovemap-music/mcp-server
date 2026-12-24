@@ -60,6 +60,11 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["mcp_server"]
 
+# Explicit allow list: the backend honours only .gitignore, never .git/info/exclude, so a local build
+# would otherwise pack untracked private tracker state (.beads/, .bh/) into the sdist.
+[tool.hatch.build.targets.sdist]
+include = ["/mcp_server", "/README.md", "/LICENSE", "/CHANGELOG.md", "/pyproject.toml"]
+
 [tool.uv]
 exclude-newer = "7 days"
 # Admit only the vetted security-fix release; retain the default cooldown otherwise.
