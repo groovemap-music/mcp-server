@@ -68,7 +68,7 @@ assert "automation-pin" not in ci[: ci.index("\n  automation-pin:\n")].split("\n
 
 require(
     justfile,
-    "source-check: format-check lint docs-check contract-check",
+    "source-check: format-check lint docs-check public-docs-check contract-check",
     "uv run ruff format --check .",
     "uv run ruff check .",
     "uv run python scripts/check-docs.py",
