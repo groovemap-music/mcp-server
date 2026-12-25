@@ -1,7 +1,8 @@
 # MCP tool reference
 
-The server exports exactly sixteen tools: thirteen that read the catalog and three that act for
-the collector. The MCP SDK derives the input schemas from the typed handlers in
+The server has sixteen tools: thirteen that read the catalog and three that act for the
+collector. It offers the three only when `GROOVEMAP_CATALOG_APP_TOKEN` is set; without it,
+`tools/list` returns the thirteen catalog tools alone. The MCP SDK derives the input schemas from the typed handlers in
 `mcp_server.tool_routing`; injected `ctx` is never exposed as an input, and neither is the
 delegated app token. All data operations use the promoted Catalog API v1
 [route contract](../contracts/catalog-api/mcp-server/v1/routes.json), whose
@@ -30,9 +31,10 @@ revision and digest.
 
 These three act for the collector, so each one carries the delegated app token described in
 [transports and security](security.md#catalog-api-authentication-boundary). With
-`GROOVEMAP_CATALOG_APP_TOKEN` unset they return `{"error": "delegation not configured", ...}`
-without making a request, so an unconfigured deployment never reaches the API with an
-unauthenticated write.
+`GROOVEMAP_CATALOG_APP_TOKEN` unset the server withdraws them at startup, before it answers any
+request, so a client never sees them. The handlers still refuse with
+`{"error": "delegation not configured", ...}` and make no request if they are reached some other
+way, so an unconfigured deployment never reaches the API with an unauthenticated write.
 
 | MCP tool | Required schema fields | Optional schema fields and defaults | Catalog API operation |
 | --- | --- | --- | --- |
@@ -48,35 +50,131 @@ unauthenticated write.
   which is reported as not granted rather than omitted.
 - `set_consent` is idempotent in both directions; the response's `changed` field says whether
   this call was the one that moved the decision.
+- A `set_consent` grant (`granted: true`) is confirmed with the collector before anything is
+  sent. The request to grant can come from text the assistant read, such as a catalog entry or
+  an NLQ answer, rather than from the collector, so the server asks the collector through the
+  client with MCP form elicitation: "An assistant is asking to grant GrooveMap consent for
+  '<purpose>' on your account", answered with a boolean `grant`. Only an accepted `grant: true`
+  sends the `PUT`. A decline, a cancel or `grant: false` returns
+  `consent not granted: the collector did not confirm it` and changes nothing. A client that
+  has not declared form elicitation gets
+  `consent not granted: this client cannot ask the collector to confirm it`, also with nothing
+  sent. A revocation (`granted: false`) is not asked about. The SDK sends the question in the
+  form the negotiated protocol uses: an `elicitation/create` request during the call before
+  `2026-07-28`, and an `InputRequiredResult` the client answers and retries from `2026-07-28`.
+- `record_recommendation_outcome` refuses an `impression_id` or `item_id` that is empty or only
+  whitespace (`Invalid impression_id: must not be empty`) and records nothing.
 - Erasure and export have promoted routes but no tool. They are session-only rights, and a
   delegated credential must not be able to exercise either.
 
 ## Validation behavior
 
-- Search types are limited to `artist`, `label`, `master`, and `release`; an empty `types`
-  string selects all four. Result limits are clamped to 1–100. The producer rejects search
-  queries shorter than three characters; that constraint is not encoded in the MCP input
-  schema.
+- Every tool's input schema in `tools/list` carries its rules: each closed set (`from_type`,
+  `to_type`, `entity_type`, `provider`, `outcome`, `purpose`) is an `enum`, `limit` (1–100) and
+  `max_depth` (1–10) are integer ranges, and each schema sets `additionalProperties: false`.
+  A call that breaks a rule is refused before any request, as an error result in the same
+  `{"error", "detail"}` shape the tools use for every refusal, naming the argument, the rule and
+  the allowed values, for example
+  `Invalid limit: must be a whole number from 1 to 100` or
+  `Invalid provider: must be one of barcode, catalog_number, matrix`. An argument the tool does
+  not take (`evil: 1`) is refused the same way, `Unknown argument(s): evil. get_artist_details
+  accepts only: artist_id`, rather than dropped without a word.
+- Search types are limited to `artist`, `label`, `master`, and `release` (any case, comma
+  separated; the schema carries the rule as a `pattern`); an empty `types` string selects all
+  four. A `limit` outside 1–100 is refused, not clamped. The producer rejects search
+  queries shorter than three characters with a 422; that constraint is not encoded in the
+  MCP input schema, and the producer's reason comes back in the error
+  (`API returned HTTP 422: q: String should have at least 3 characters`).
 - `search`'s optional `media` filter takes a list of family or medium ids from the ADR 0007
   canonical media taxonomy (the shared vocabulary for vinyl, tape, CD, and other formats) (see [Media filter and block](#media-filter-and-block)). An id the
   taxonomy does not define returns an error naming the unknown ids and the valid families,
   instead of an empty result set that reads as "no such records".
-- Path and trend entity types are limited to `artist`, `genre`, `label`, and `style`; path
-  depth is clamped to 1–10.
-- Artist, label, and release identifiers must be numeric strings.
+- Path and trend entity types are limited to `artist`, `genre`, `label`, and `style` (any case);
+  a path `max_depth` outside 1–10 is refused, not clamped.
+- Artist, label, and release identifiers are Discogs ids, positive signed 64-bit integers. Each
+  is accepted as a JSON number (`17199`) or as a string of at most 19 ASCII digits (`"17199"`,
+  and `"007"` means `7`), and is sent as its canonical decimal string. Anything else, including
+  a digit from another script (`"١٢٣"`), a superscript (`"²"`), an empty string, an overlong
+  string, `0`, or `true`, is refused before any request.
 - Genre and style names are URL-encoded before they become route segments, as is
   `set_consent`'s `purpose`.
+- A genre name, style name, or lookup `value` that is empty, only whitespace, `.` or `..`
+  (ignoring surrounding whitespace) is refused before any request with
+  `Invalid <name>: must not be empty or blank` or `Invalid <name>: '..' is a path step, not a
+  name`. As a route segment such a value names nothing: an empty one leaves a trailing `/`, and
+  URL dot-segment normalization drops `.` or climbs one segment for `..`, so the request would
+  reach a different route (`get_genre_details("..")` would have asked `GET /api`). Longer runs
+  of dots, such as `...`, are ordinary segments and are sent.
 - `lookup_release`'s `provider` is matched against `barcode`, `catalog_number`, and `matrix`
   before any request; `value` is URL-encoded before it becomes a route segment. Both a value
   no alias carries and one whose alias points at no loaded release are returned by the
-  producer as the same "no release found" error.
+  producer as the same "no release found" 404, and its text comes back in the error
+  (`API returned HTTP 404: No release found ...`).
+- A genre name, style name, or lookup `value` that contains `/` (for example the genre
+  `Funk / Soul`, or the catalogue number `ABC 123/45`) is refused before any request, with an
+  `Unsupported ...` error that says the value cannot be looked up yet. The promoted contract
+  declares `/api/node/{node_id}` and `/api/lookup/{provider}/{value}` as single path segments,
+  and the server decodes `%2F` back to `/` before routing, so the request would get a 404 that
+  reads exactly like a real miss. The refusal stays until the producer carries these values
+  where a slash survives and that route is promoted here. `get_trends` and `find_path` send
+  names as query parameters and are not affected.
 - `record_recommendation_outcome`'s `outcome` is matched case-insensitively against `opened`,
   `saved`, `dismissed`, and `hidden`, and `set_consent`'s `purpose` is matched exactly against
   the published consent vocabulary (`product_analytics` and `model_training`). Both are checked before the
   delegation check and before any request, so a value outside the vocabulary is an MCP error
   here rather than a 422 from the producer.
-- Catalog API HTTP and transport failures become structured MCP error results instead of
-  direct database errors.
+- Every free-form string argument has a per-tool length cap, checked before any request; a
+  value over its cap returns an error naming the argument, its length, and the cap (the value
+  itself is not echoed), with no request sent:
+
+  | Arguments | Cap |
+  | --- | --- |
+  | `nlq_query` `query` | 2,000 characters |
+  | `search` `query`; `find_path` `from_name` and `to_name`; `get_trends` `name`; `get_genre_details` `genre_name`; `get_style_details` `style_name` | 500 characters |
+  | `lookup_release` `value` | 200 characters |
+  | `search` `media` and `country` | 64 entries of at most 100 characters each |
+  | `search` `types` | 64 characters |
+  | `record_recommendation_outcome` `impression_id` and `item_id` | 64 characters |
+  | `find_path` `from_type` and `to_type`; `get_trends` `entity_type`; `lookup_release` `provider`; `record_recommendation_outcome` `outcome`; `set_consent` `purpose` | 32 characters |
+  | `artist_id`, `label_id`, `release_id` | 19 characters |
+
+- A Catalog API reply is streamed and read only up to 1 MiB (1,048,576 bytes, counted after
+  content decoding). A longer reply is abandoned, and the tool returns
+  `{"error": "API response exceeded the 1,048,576-byte limit", ...}` instead of any part of
+  it. The largest promoted replies, such as the whole genre tree, are tens of kilobytes.
+- Every tool carries MCP tool annotations. The thirteen catalog tools and `get_consent` set
+  `readOnlyHint: true`. `set_consent` is a write that replaces the previous decision
+  (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`).
+  `record_recommendation_outcome` is a write that only appends (`readOnlyHint: false`,
+  `destructiveHint: false`, `idempotentHint: false`: each call records another event). All
+  sixteen set `openWorldHint: false`, because they reach only GrooveMap's own Catalog API.
+  Annotations are hints a client may use to ask before a write; the server does not depend
+  on them, and confirms consent grants itself.
+- A result is sent once: as JSON text in the tool result's `content`. Tools publish no output
+  schema and send no `structuredContent` copy of the same payload.
+- Every failure, from a refused argument to a Catalog API outage, is an MCP error result;
+  see [failure results](#failure-results).
+
+## Failure results
+
+A tool that fails sends a result with `isError` set, whose text content is a JSON object with
+an `error` string, so a client can tell a failure from data and an agent can read what to
+change. This covers argument refusals, `delegation not configured`, and every Catalog API
+failure; the same JSON text a success would carry is kept, without a prefix. Catalog API
+failures also name the request by `route`, its path without the configured `API_BASE_URL`
+(which may carry credentials and is never echoed):
+
+| Failure | `error` |
+| --- | --- |
+| A 4xx reply | `API returned HTTP <status>: <reason>`, where the reason is the producer's own `error` text, else its `detail` (a FastAPI validation list is rendered as `field: message`), cut to 500 characters. With no readable reason, `API returned HTTP <status>`. A `status` field carries the code. |
+| A 5xx or other non-2xx reply | `API returned HTTP <status>`, with `status`. The body is not forwarded: it describes the producer's internals, not the request. |
+| A timeout | `API request timed out: <cause>`, for example `the Catalog API sent no reply within 30 seconds` or `could not connect to the Catalog API within 30 seconds`. |
+| A reply that is not JSON, such as a gateway's HTML page | `API returned a reply that is not JSON (<media type>)`. |
+| A reply over 1 MiB | `API response exceeded the 1,048,576-byte limit`, with a `detail`. |
+| Any other request failure, such as a refused connection | `API request failed: <reason>`, with any occurrence of the base URL masked as `<API_BASE_URL>`. |
+
+`find_path`'s "not found" and "No path found between the specified entities" answers come from
+the shared path policy as `{"error": ...}` and are error results too.
 
 ## Media filter and block
 

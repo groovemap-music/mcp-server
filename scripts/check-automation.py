@@ -68,7 +68,7 @@ assert "automation-pin" not in ci[: ci.index("\n  automation-pin:\n")].split("\n
 
 require(
     justfile,
-    "source-check: format-check lint docs-check contract-check",
+    "source-check: format-check lint docs-check public-docs-check contract-check",
     "uv run ruff format --check .",
     "uv run ruff check .",
     "uv run python scripts/check-docs.py",
@@ -83,6 +83,9 @@ require(
     "python3 -I -B scripts/verify-automation-pin.py\n        mkdir -p",
     'exec python3 -I -B "$script" "$@"\n',
     "audit:\n",
+    # Audit the hashed lock export, so a stale local .venv can neither hide nor invent findings.
+    "uv export --frozen --all-groups --no-emit-project ",
+    "uv run pip-audit --strict --disable-pip --require-hashes --requirement .build/audit-requirements.txt\n",
     "image: prepare-image",
     "install-check: build",
     "license-check:\n",
@@ -147,6 +150,9 @@ require(
     "USER 1000:1000",
     'ENTRYPOINT ["/app/.venv/bin/groovemap-mcp"]',
     'CMD ["--transport", "streamable-http"]',
+    "MCP_HOST=0.0.0.0",
+    "HEALTHCHECK ",
+    "/health",
 )
 
 print("CI, release, Dependabot, and mcp-server image contracts are valid.")

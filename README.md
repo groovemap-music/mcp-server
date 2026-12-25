@@ -1,15 +1,25 @@
 # GrooveMap MCP server
 
-`mcp-server` presents the GrooveMap music catalog as sixteen
+`mcp-server` presents the GrooveMap music catalog as
 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools, so an AI assistant
-or other MCP client can search and read the catalog. It translates MCP tool calls into HTTP
+or other MCP client can search and read the catalog. All thirteen catalog tools only read.
+A deployment that configures delegation adds three tools that act for the collector, and two
+of them write: they record recommendation outcomes and grant or revoke consent. Each tool's
+MCP annotations say whether it reads or writes. It translates MCP tool calls into HTTP
 requests to the separately deployed
 [`catalog-api`](https://github.com/groovemap-music/catalog-api); it never connects directly
 to a database.
 
 It is for developers who connect an MCP client to GrooveMap and for contributors to this
-adapter. You need Python 3.14 (installed by `mise`), [`mise`](https://mise.jdx.dev/), and a
-running Catalog API.
+adapter. You need Python 3.14 (installed by `mise`), [`mise`](https://mise.jdx.dev/),
+[`just`](https://just.systems/), and a running Catalog API (see [Get a Catalog API](#get-a-catalog-api)).
+
+This package is not installable with `pip install` yet: its two framework libraries,
+`groovemap-agent-tools` and `groovemap-runtime`, are pinned to a commit of
+[`python-libraries`](https://github.com/groovemap-music/python-libraries) and are not on PyPI,
+so a built wheel cannot resolve them. Run it from a checkout, as below. It supports Python 3.14
+only (`Requires-Python: >=3.14,<3.15`), so a newer system `python3` does not work: use the one
+`mise` installs.
 
 ```mermaid
 flowchart LR
@@ -40,26 +50,46 @@ Thirteen tools read the catalog:
 | `lookup_release` | Resolve a barcode, catalogue number, or matrix inscription to a release |
 
 Three more tools act for the collector (the person whose account is in use) rather than
-reading the catalog. They require a delegated app token and decline without one:
+reading the catalog. They are offered only when the deployment configures a delegated app
+token; without one the server lists only the thirteen catalog tools:
 
 | Delegated tool | Purpose |
 | --- | --- |
 | `record_recommendation_outcome` | Report what the collector did with a recommendation |
 | `get_consent` | Read the collector's current consent decisions |
-| `set_consent` | Grant or revoke consent for one purpose |
+| `set_consent` | Grant or revoke consent for one purpose; a grant is confirmed with the collector first |
 
 Erasure and export are not tools. They are session-only rights the collector exercises for
 themselves; see [transports and security](docs/security.md).
 
 The [tool reference](docs/tools.md) documents inputs, Catalog API routes, and validation.
 
+## Get a Catalog API
+
+The server holds no catalog data; every tool call is an HTTP request to a
+[`catalog-api`](https://github.com/groovemap-music/catalog-api). There is no hosted endpoint to
+borrow. Start your own with the quick start in the
+[`deployment`](https://github.com/groovemap-music/deployment) repository, which brings up
+`catalog-api` with its data stores, and note the URL it listens on (`http://localhost:8004` is
+this server's default `API_BASE_URL`). If nothing answers there, the server logs
+`⚠️ Catalog API did not answer` at startup and every tool returns
+`API request failed: All connection attempts failed`.
+
 ## Run locally
 
-Install the pinned tools and environment, then point the server at a local Catalog API:
+Install the pinned tools and environment, then check the link to your Catalog API with the
+smoke test. It starts the server over stdio, sends `initialize`, calls `get_graph_stats`, and
+prints `PASS` or `FAIL`:
 
 ```bash
 mise install
 just setup
+API_BASE_URL=http://localhost:8004 just smoke
+```
+
+Once it prints `PASS`, run the server:
+
+```bash
 API_BASE_URL=http://localhost:8004 uv run groovemap-mcp
 ```
 
@@ -71,10 +101,15 @@ test:
 API_BASE_URL=http://localhost:8004 uv run groovemap-mcp --transport streamable-http
 ```
 
-With no transport kwargs exposed by this adapter, the pinned MCP SDK binds Streamable HTTP
-to `127.0.0.1:8000` at `/mcp`. This repository does not provide a public bind-address or
-ingress configuration; see [transport and security boundaries](docs/security.md) before
-designing a hosted deployment.
+Streamable HTTP binds `127.0.0.1:8000` and serves MCP at `/mcp` and a liveness check at
+`GET /health`. `MCP_HOST`, `MCP_PORT`, `MCP_ALLOWED_HOSTS`, and `MCP_ALLOWED_ORIGINS` change
+the bind and the Host and Origin headers it accepts. `MCP_HTTP_TOKEN` (or
+`MCP_HTTP_TOKEN_FILE`) sets a bearer token that every request except `GET /health` must
+present; a bind other machines can reach refuses to start without one. The image sets
+`MCP_HOST=0.0.0.0` so a published port reaches it, and therefore needs the token. This
+repository provides no TLS or ingress configuration; see
+[configuration](docs/configuration.md#streamable-http-bind) and
+[transport and security boundaries](docs/security.md) before designing a hosted deployment.
 
 Example local client configuration:
 
@@ -113,8 +148,9 @@ both hops within a trusted boundary unless `deployment` supplies those controls.
 The three delegated tools are the exception. They present a `catalog-api` app token read
 once at startup from `GROOVEMAP_CATALOG_APP_TOKEN`, minted by the collector they act for
 with the scopes `activity:write`, `consent:read`, and `consent:write`. Delegation is opt-in:
-with the variable unset those three tools decline without calling the API and everything
-else is unaffected. The producer must accept scoped app tokens on the activity and consent
+with the variable unset the server does not offer those three tools and everything else is
+unaffected. `set_consent` asks the collector, through the MCP client, to confirm every grant
+before sending it. The producer must accept scoped app tokens on the activity and consent
 routes, which `catalog-api` does from `v0.2.0`; configure the token only against such a
 producer. Erasure and export are session-only rights and are exposed as no tool
 at all. The [configuration guide](docs/configuration.md#delegated-app-token) covers minting,
@@ -127,7 +163,9 @@ in the `design` repository for the model behind them.
 The server pushes OpenTelemetry metrics and traces over OTLP/HTTP when
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set; with it unset, telemetry is a no-op and the server
 behaves exactly as it does today. Neither signal can fail startup or a tool call, and the exit
-path force-flushes both providers so even a short stdio session exports what it recorded.
+path force-flushes both providers so even a short stdio session exports what it recorded. That
+flush waits at most `GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` seconds (default `2`), so a collector
+that is down delays exit by that long and prints one line, not a retry log.
 
 Every tool call increments `groovemap.mcp.tool.calls` with `{tool, outcome}` and records
 `groovemap.mcp.tool.duration` with `{tool}`. The adapter handler runs inside an
@@ -156,6 +194,8 @@ The stable repository interface is:
 
 - `just setup` — install the locked environment.
 - `just check` — run the complete local pre-merge gate.
+- `just smoke` — with `API_BASE_URL` set, `initialize` and call `get_graph_stats`, then print
+  `PASS` or `FAIL`.
 - `just test` — run the MCP adapter suite with coverage.
 - `just coverage` — run the same coverage recipe used by CI.
 - `just protocol-check` — verify the exported MCP tool surface and Catalog API
@@ -190,7 +230,6 @@ promotion workflow.
 - [Transports and security](docs/security.md)
 - [Development](docs/development.md)
 - [Release compliance](docs/release-compliance.md)
-- [Historical publication record](docs/history-rewrite-gate.md)
 - [GrooveMap logging emoji convention](https://github.com/groovemap-music/.github/blob/main/docs/emoji-guide.md)
 
 Hosted topology, credentials, network policy, and image rollout belong to the

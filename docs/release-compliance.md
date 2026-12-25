@@ -24,7 +24,12 @@ flowchart TD
   dependency licenses, secret scans, publication hygiene, and version consistency. Publication
   hygiene runs the script fetched by `just setup` from the `reusable-ci.yml` revision that
   `ci.yml` pins, the same script CI runs.
-- `just audit` checks the locked Python environment for known vulnerabilities.
+- The version and changelog come from commit subjects alone (the `cz_subject_conventional_commits`
+  rule in `tools/commitizen-rule`, a dev-only package installed by `just setup`), so text quoted in a
+  commit body, such as the upstream release notes in a Dependabot squash merge, cannot bump the
+  version. Mark a breaking change with `!` in the subject. `just bump-preview` fails when the
+  release it would cut has an empty changelog section.
+- `just audit` checks every dependency pinned in `uv.lock`, read from a hashed export rather than the local virtual environment, for known vulnerabilities.
 - `just image` builds and inspects the repository-named non-root image with its exact source
   revision and MIT license metadata.
 - `just release-dry-run` creates the wheel, source archive, checksums, notices, SBOM, and
@@ -64,10 +69,3 @@ policy rejects the retired GitHub App credential markers and mutable workflow re
 The release caller sets `platforms: linux/amd64,linux/arm64`. The shared workflow builds each
 platform on a native runner without emulation, attests each platform manifest, and publishes one
 version-tagged index that is also attested. Pin the index digest so each host pulls its native image.
-
-## Historical publication note
-
-Before this repository became public, raw migration plans were preserved in private
-`planning-archive` and removed from both the published tree and its reachable object graph. The
-retained [historical publication record](history-rewrite-gate.md) describes that completed
-boundary. No validation or release recipe rewrites history or changes repository visibility.

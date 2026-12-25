@@ -7,11 +7,14 @@ The server has two application settings:
 | `API_BASE_URL` | `http://localhost:8004` | Base URL for the GrooveMap Catalog API |
 | `GROOVEMAP_CATALOG_APP_TOKEN` | unset | Delegated Catalog API app token for the three delegated tools |
 
+Streamable HTTP adds four listener settings, described under
+[Streamable HTTP bind](#streamable-http-bind).
+
 `app_lifespan` reads both once at startup. The server reads no other credential variable,
 and it adds an authorization header only to the delegated routes — every catalog route is
 still requested with no credential at all, so the server and its Catalog API connection
 belong inside a trusted deployment boundary either way. With
-`GROOVEMAP_CATALOG_APP_TOKEN` unset the delegated tools decline rather than calling the API.
+`GROOVEMAP_CATALOG_APP_TOKEN` unset the server does not offer the delegated tools.
 See [transports and security](security.md).
 
 ## Delegated app token
@@ -23,8 +26,11 @@ one. `app_lifespan` reads it once at startup; no tool accepts it as an argument,
 reach the environment, and it appears in no input schema.
 
 Delegation is opt-in. With the variable unset the server still starts, the thirteen catalog
-tools behave exactly as they always have, and the three delegated tools return
-`{"error": "delegation not configured", ...}` without making a request.
+tools behave exactly as they always have, and the three delegated tools are not offered:
+`tools/list` returns the catalog tools only. Setting the token adds two writes to what an
+assistant can do, recording recommendation outcomes and granting or revoking consent. A
+consent grant still needs the collector's own confirmation through the MCP client (see the
+[tool reference](tools.md#delegated-tools)).
 
 ### Minting the token
 
@@ -67,8 +73,8 @@ accept a scoped app token on `POST /api/activity/events`, `GET /api/user/consent
 `PUT /api/user/consent/{purpose}`; the producer revision pinned by the promoted contract is
 one of them. An older producer allows only `collection:read` and authenticates those routes
 with a session alone. Against such a producer a configured token is accepted by this adapter
-and rejected by the producer, which surfaces here as an HTTP error result rather than a
-delegation error.
+and rejected by the producer, which surfaces here as an `API returned HTTP 401` or `403`
+error result carrying the producer's reason, rather than a delegation error.
 
 ### What delegation deliberately cannot do
 
@@ -86,12 +92,74 @@ implement, and [transports and security](security.md) for the boundary this adap
 | --- | --- |
 | no transport flag | `stdio` |
 | `--transport streamable-http`, `-t streamable-http`, or `--transport=streamable-http` | Streamable HTTP |
-| a missing or unsupported transport value | Falls back to `stdio` |
+| `--help` / `--version` | Print usage (with the environment settings) or the version, then exit 0 without starting a server |
+| an unknown option, or a transport value other than `stdio` or `streamable-http` | Usage on stderr, exit 2; nothing is started |
 
-The adapter passes only the selected transport to the pinned MCP SDK. Consequently,
-Streamable HTTP uses the SDK defaults: `127.0.0.1:8000`, path `/mcp`, stateful sessions, and
-streaming responses. There is no application environment variable or CLI flag for the bind
-host, port, or path.
+The flag is the only way to choose the transport: there is no environment variable for it. Everything
+before the protocol starts, other than `--help` and `--version` output, stays off stdout, which is the stdio protocol channel.
+
+Streamable HTTP keeps the SDK's path `/mcp`, stateful sessions, and streaming responses.
+
+### Streamable HTTP bind
+
+`main()` reads these settings only when Streamable HTTP is selected, and stops with an error
+before serving anything if one cannot be used:
+
+| Setting | Default | Image default | Purpose |
+| --- | --- | --- | --- |
+| `MCP_HOST` | `127.0.0.1` | `0.0.0.0` | Address the listener binds |
+| `MCP_PORT` | `8000` | `8000` | TCP port, 1 to 65535; any other value stops startup with an error |
+| `MCP_ALLOWED_HOSTS` | empty | empty | Comma-separated `Host` header values accepted on `/mcp` in addition to loopback |
+| `MCP_ALLOWED_ORIGINS` | empty | empty | Comma-separated `Origin` header values accepted on `/mcp` in addition to loopback |
+| `MCP_HTTP_TOKEN` | unset | unset | Bearer token every request except `GET /health` must present |
+| `MCP_HTTP_TOKEN_FILE` | unset | unset | Path of a file holding the token; wins over `MCP_HTTP_TOKEN` |
+
+#### Bearer token
+
+With a token configured, every request except `GET /health` must carry
+`Authorization: Bearer <token>`. Anything else, including a missing header, another scheme, or
+a wrong token, gets `401` with `WWW-Authenticate: Bearer`, before the Host and Origin checks
+and before any MCP handling. The comparison runs in constant time. The token is never logged:
+the startup line records only `bearer_token_required`, and neither the settings' repr nor any
+error message carries it.
+
+`MCP_HTTP_TOKEN_FILE` follows the `_FILE` convention the other GrooveMap services use for
+secrets (`common.config.get_secret`): when it is set, the file is read and stripped of
+surrounding whitespace, and `MCP_HTTP_TOKEN` is ignored. A file that cannot be read or holds
+only whitespace stops startup, naming the path but never the content, so a mounted but empty
+secret cannot quietly turn authentication off. Prefer the file form, mounted as a Docker or
+Kubernetes secret, over passing the value on a command line.
+
+A bind other machines can reach must have a token. When `MCP_HOST` is not loopback
+(`127.0.0.0/8`, `::1`, or `localhost`) and no token is configured, `groovemap-mcp` exits with
+`MCP_HOST=... accepts connections from other machines, so MCP_HTTP_TOKEN or
+MCP_HTTP_TOKEN_FILE must supply a bearer token; refusing to start without one`. The image binds
+`0.0.0.0`, so it always needs one. A loopback bind without a token keeps serving with no
+authentication, for local development; set a token there too and it is enforced the same way.
+
+Generate a token with enough entropy to resist guessing, for example
+`python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`, and configure the MCP client
+to send it as a bearer token.
+
+DNS rebinding protection is on for every bind address. `/mcp` always accepts the loopback
+names `127.0.0.1:*`, `localhost:*`, and `[::1]:*` (so a client on the same host, or on the
+host side of a published container port, works without configuration) plus each
+`MCP_ALLOWED_HOSTS` entry. Any other `Host` gets `421`. An entry matches the header exactly;
+end it in `:*` to accept any port, as in `mcp.example.com:*`. A reverse proxy that forwards its
+own public name therefore needs that name listed. A request with no `Origin`, as from a
+non-browser MCP client, is accepted; a browser `Origin` that is neither loopback nor listed
+gets `403`.
+
+`GET /health` answers `{"status": "healthy", "service": "mcp-server"}` with `200` whenever
+the listener is serving. It sits outside the Host check so an orchestrator can probe the
+container by its own address, and it does not call the Catalog API, so it reports the adapter
+process, not the upstream. The image's `HEALTHCHECK` probes it on loopback at `MCP_PORT`, so
+keep `MCP_HOST` at `0.0.0.0` in the image (or pass `--no-healthcheck` when running the image
+with the `stdio` transport). The server exposes no other HTTP routes.
+
+The Host and Origin headers are not access control: any client that reaches the port can
+send an accepted `Host`. The bearer token is the access control. See
+[transports and security](security.md).
 
 ## OpenTelemetry metrics and traces
 
@@ -99,8 +167,9 @@ host, port, or path.
 `shutdown_telemetry()` before exiting, in both `stdio` and Streamable HTTP transport. One call
 installs both a `MeterProvider` and a `TracerProvider`, and the matching shutdown force-flushes
 and shuts down both, so a stdio session that ends the moment its client disconnects still
-exports its last metrics and its last spans. Only standard OpenTelemetry environment variables
-configure it — there is no GrooveMap-specific telemetry setting:
+exports its last metrics and its last spans. That exit flush is bounded by
+`GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` (see [the exit flush](#the-exit-flush)); every other
+setting is a standard OpenTelemetry environment variable:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
@@ -117,6 +186,8 @@ configure it — there is no GrooveMap-specific telemetry setting:
 | `OTEL_SERVICE_NAME` | `service.name`, overriding the `mcp-server` default | `mcp-server` |
 | `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes, for example `service.namespace=groovemap,deployment.environment.name=dev` | empty |
 | `OTEL_SEMCONV_STABILITY_OPT_IN` | HTTP semantic-convention selection | `http` |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | Seconds one export may take, retries included, over the whole run | `10` (SDK default) |
+| `GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` | Seconds the exit path waits for the last spans and metrics; `0` drops them without waiting | `2` |
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` unset (the default for local development), the server
 installs no-op meter and tracer providers and starts and behaves exactly as it would without
@@ -126,6 +197,31 @@ no spans at all.
 
 Both signals are pushed over OTLP/HTTP-protobuf, never scraped: this server does not expose a
 `/metrics` endpoint.
+
+### The exit flush
+
+The exit flush runs on its own thread, and `main()` waits for it at most
+`GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` seconds (default `2`). The same value goes to
+`shutdown_telemetry` as the providers' flush and shutdown timeout. A separate bound is needed
+because that timeout does not cap the whole shutdown: the SDK's batch span processor ignores
+its flush timeout, the tracer provider's shutdown takes none, and each OTLP export retries with
+backoff for up to `OTEL_EXPORTER_OTLP_TIMEOUT`. With the collector down, a stdio session used to
+take about 25 seconds to exit after its client closed stdin.
+
+When the collector answers in time, nothing changes. When it does not, the unsent spans and
+metrics are dropped and the process exits. The SDK's own interpreter-exit hooks are
+unregistered first, because they would rerun the same retrying export. In both cases the SDK's
+per-attempt warnings stay off stderr, and a failed flush is reported in one line:
+
+```text
+groovemap-mcp: telemetry could not be flushed within 2s, so unsent spans and metrics were dropped (...)
+```
+
+`OTEL_EXPORTER_OTLP_TIMEOUT` is left at the SDK default because it caps every export the
+server makes while it runs, not only the last one. Raise
+`GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` for a collector that is slow to answer; set it to `0`
+to never wait at exit. A value that is not a non-negative number is reported once at startup,
+and the default is used.
 
 ### Metrics
 
@@ -180,8 +276,24 @@ Select the loopback-only Streamable HTTP listener for a local integration test:
 API_BASE_URL=http://localhost:8004 uv run groovemap-mcp --transport streamable-http
 ```
 
-A hosted deployment needs a separately reviewed way to provide a non-loopback bind address
-in addition to ingress and network controls; this adapter does not expose one today.
+Run the image behind a reverse proxy that forwards `Host: mcp.example.com`, with the port
+published on loopback only and the token mounted as a secret file:
+
+```bash
+docker run --rm -p 127.0.0.1:8000:8000 \
+  --mount type=bind,source="$HOME/.config/groovemap/mcp-http-token",target=/run/secrets/mcp_http_token,readonly \
+  -e MCP_HTTP_TOKEN_FILE=/run/secrets/mcp_http_token \
+  -e API_BASE_URL=http://catalog-api:8004 \
+  -e MCP_ALLOWED_HOSTS=mcp.example.com \
+  mcp-server:local
+```
+
+`scripts/probe-http-transport.py http://127.0.0.1:8000` checks `/health` and completes an MCP
+`initialize` against a running listener. With `MCP_HTTP_TOKEN` in its environment it also
+checks that a request without the token, or with a wrong one, gets `401`, and sends the token
+on the rest; it never takes the token as an argument. `just image` runs it against the built
+image through a published port, after checking that the image refuses to start without a
+token. A hosted deployment still needs TLS and network controls in front of the listener.
 
 The [`deployment` configuration guide](https://github.com/groovemap-music/deployment/blob/main/docs/configuration.md)
 owns production values and secret injection. This repository owns only the setting consumed

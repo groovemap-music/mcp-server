@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from tests.conftest import json_response, verb_backed_client
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -21,7 +23,7 @@ def app_ctx():
     """Create an AppContext with a mocked httpx client."""
     from mcp_server.server import AppContext
 
-    client = MagicMock(spec=httpx.AsyncClient)
+    client = verb_backed_client()
     return AppContext(client=client, base_url="http://test-api:8004")
 
 
@@ -30,7 +32,7 @@ def delegated_ctx():
     """Create an AppContext that has a delegated app token configured."""
     from mcp_server.server import AppContext
 
-    client = MagicMock(spec=httpx.AsyncClient)
+    client = verb_backed_client()
     return AppContext(client=client, base_url="http://test-api:8004", app_token="app-token-value")
 
 
@@ -52,10 +54,7 @@ def delegated_context(delegated_ctx):
 
 def _mock_response(json_data: dict, status_code: int = 200) -> httpx.Response:
     """Build a mock httpx.Response with the given JSON body."""
-    resp = MagicMock(spec=httpx.Response)
-    resp.json.return_value = json_data
-    resp.status_code = status_code
-    return resp
+    return json_response(json_data, status_code)
 
 
 # ---------------------------------------------------------------------------
@@ -109,15 +108,16 @@ class TestSearch:
         assert "types" in call_params
 
     @pytest.mark.asyncio
-    async def test_search_clamps_limit(self, mock_context, app_ctx):
+    async def test_search_refuses_a_limit_outside_1_to_100(self, mock_context, app_ctx):
+        """The producer's route takes 1-100; a limit outside it is refused, not quietly clamped."""
         from mcp_server.server import search
 
-        app_ctx.client.get = AsyncMock(return_value=_mock_response({"total": 0, "results": []}))
+        app_ctx.client.get = AsyncMock()
 
-        await search(query="test", limit=999, ctx=mock_context)
+        result = await search(query="test", limit=999, ctx=mock_context)
 
-        call_params = app_ctx.client.get.call_args.kwargs["params"]
-        assert call_params["limit"] == 100
+        assert result["error"] == "Invalid limit: must be a whole number from 1 to 100"
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_search_forwards_a_validated_media_filter(self, mock_context, app_ctx):
@@ -256,7 +256,7 @@ class TestGetArtistDetails:
         result = await get_artist_details(artist_id="../../admin", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 
@@ -291,7 +291,7 @@ class TestGetLabelDetails:
         result = await get_label_details(label_id="abc", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 
@@ -427,7 +427,7 @@ class TestGetReleaseDetails:
         result = await get_release_details(release_id="abc", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 
@@ -453,6 +453,54 @@ class TestGetGenreDetails:
 
         assert "error" in result
 
+    @pytest.mark.asyncio
+    async def test_a_name_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx):
+        """The contracted `{node_id}` segment cannot carry `/`: say so instead of a false 404."""
+        from mcp_server.server import get_genre_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+
+        result = await get_genre_details(genre_name="Funk / Soul", ctx=mock_context)
+
+        assert result["error"].startswith("Unsupported genre_name: a value containing '/' cannot be looked up yet")
+        assert "/api/node/{node_id}" in result["detail"]
+        app_ctx.client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "segment"), [("Vol. 1", "Vol.%201"), ("...", "..."), (".5", ".5")])
+    async def test_a_name_with_dots_keeps_its_segment(self, mock_context, app_ctx, name, segment):
+        from mcp_server.server import get_genre_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        await get_genre_details(genre_name=name, ctx=mock_context)
+
+        assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "reason"),
+        [
+            ("", "must not be empty or blank"),
+            ("   ", "must not be empty or blank"),
+            (".", "'.' is a path step, not a name"),
+            ("..", "'..' is a path step, not a name"),
+            (" .. ", "'..' is a path step, not a name"),
+        ],
+    )
+    async def test_an_empty_or_dot_segment_name_is_refused_before_any_request(self, mock_context, app_ctx, name, reason):
+        """`..` would climb to `/api`, `.` drop to `/api/node`, and `` leave `/api/node/`: refuse them all."""
+        from mcp_server.server import get_genre_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        result = await get_genre_details(genre_name=name, ctx=mock_context)
+
+        assert result["error"] == f"Invalid genre_name: {reason} (got {name!r})"
+        assert "/api/node/{node_id}" in result["detail"]
+        assert "no request was sent" in result["detail"]
+        app_ctx.client.get.assert_not_called()
+
 
 class TestGetStyleDetails:
     @pytest.mark.asyncio
@@ -475,6 +523,54 @@ class TestGetStyleDetails:
         result = await get_style_details(style_name="Nonexistent", ctx=mock_context)
 
         assert "error" in result
+
+    @pytest.mark.asyncio
+    async def test_a_name_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx):
+        """The contracted `{node_id}` segment cannot carry `/`: say so instead of a false 404."""
+        from mcp_server.server import get_style_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+
+        result = await get_style_details(style_name="Funk / Soul", ctx=mock_context)
+
+        assert result["error"].startswith("Unsupported style_name: a value containing '/' cannot be looked up yet")
+        assert "/api/node/{node_id}" in result["detail"]
+        app_ctx.client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "segment"), [("Vol. 1", "Vol.%201"), ("...", "..."), (".5", ".5")])
+    async def test_a_name_with_dots_keeps_its_segment(self, mock_context, app_ctx, name, segment):
+        from mcp_server.server import get_style_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        await get_style_details(style_name=name, ctx=mock_context)
+
+        assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "reason"),
+        [
+            ("", "must not be empty or blank"),
+            ("   ", "must not be empty or blank"),
+            (".", "'.' is a path step, not a name"),
+            ("..", "'..' is a path step, not a name"),
+            (" .. ", "'..' is a path step, not a name"),
+        ],
+    )
+    async def test_an_empty_or_dot_segment_name_is_refused_before_any_request(self, mock_context, app_ctx, name, reason):
+        """`..` would climb to `/api`, `.` drop to `/api/node`, and `` leave `/api/node/`: refuse them all."""
+        from mcp_server.server import get_style_details
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
+
+        result = await get_style_details(style_name=name, ctx=mock_context)
+
+        assert result["error"] == f"Invalid style_name: {reason} (got {name!r})"
+        assert "/api/node/{node_id}" in result["detail"]
+        assert "no request was sent" in result["detail"]
+        app_ctx.client.get.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -543,36 +639,32 @@ class TestFindPath:
 
         result = await find_path(from_name="Nobody", from_type="artist", to_name="Y", to_type="artist", ctx=mock_context)
 
-        assert "error" in result
-        assert "not found" in result["error"]
+        # The producer's own reason travels with the status, so the agent learns which end
+        # is missing rather than only that something answered 404.
+        assert result == {"error": "API returned HTTP 404: Artist 'Nobody' not found", "status": 404, "route": "/api/path"}
 
     @pytest.mark.asyncio
-    async def test_max_depth_above_api_ceiling_is_clamped_to_10(self, mock_context, app_ctx):
-        """Regression: the tool used to clamp to 15 while the API's
-        _MAX_PATH_DEPTH is 10 (Query(..., le=10)), so max_depth=11-15 always got
-        forwarded and always 422'd. It must now be clamped to the API's real ceiling.
-        """
+    @pytest.mark.parametrize("max_depth", [12, 0, "not-a-number"])
+    async def test_max_depth_outside_the_api_range_is_refused(self, mock_context, app_ctx, max_depth):
+        """The API's `/api/path` takes `max_depth` 1-10 (`Query(ge=1, le=10)`); anything else is refused before a request."""
         from mcp_server.server import find_path
 
-        fake_response = {"found": True, "length": 1, "path": []}
-        app_ctx.client.get = AsyncMock(return_value=_mock_response(fake_response))
+        app_ctx.client.get = AsyncMock()
 
-        await find_path(from_name="Kraftwerk", from_type="artist", to_name="Afrika Bambaataa", to_type="artist", max_depth=12, ctx=mock_context)
+        result = await find_path(
+            from_name="Kraftwerk", from_type="artist", to_name="Afrika Bambaataa", to_type="artist", max_depth=max_depth, ctx=mock_context
+        )
 
-        _, call_kwargs = app_ctx.client.get.call_args
-        assert call_kwargs["params"]["max_depth"] == 10
+        assert result["error"] == "Invalid max_depth: must be a whole number from 1 to 10"
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_max_depth_non_digit_falls_back_to_documented_default(self, mock_context, app_ctx):
-        """Regression: the non-digit fallback used to be 3, contradicting the
-        documented/signature default of 10.
-        """
+    async def test_max_depth_at_the_api_ceiling_is_sent(self, mock_context, app_ctx):
         from mcp_server.server import find_path
 
-        fake_response = {"found": True, "length": 1, "path": []}
-        app_ctx.client.get = AsyncMock(return_value=_mock_response(fake_response))
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"found": True, "length": 1, "path": []}))
 
-        await find_path(from_name="A", from_type="artist", to_name="B", to_type="artist", max_depth="not-a-number", ctx=mock_context)
+        await find_path(from_name="A", from_type="artist", to_name="B", to_type="artist", max_depth=10, ctx=mock_context)
 
         _, call_kwargs = app_ctx.client.get.call_args
         assert call_kwargs["params"]["max_depth"] == 10
@@ -680,15 +772,15 @@ class TestGetCollaborators:
         assert "error" in result
 
     @pytest.mark.asyncio
-    async def test_clamps_limit(self, mock_context, app_ctx):
+    async def test_refuses_a_limit_outside_1_to_100(self, mock_context, app_ctx):
         from mcp_server.server import get_collaborators
 
-        app_ctx.client.get = AsyncMock(return_value=_mock_response({"collaborators": [], "total": 0}))
+        app_ctx.client.get = AsyncMock()
 
-        await get_collaborators(artist_id="1", limit=999, ctx=mock_context)
+        result = await get_collaborators(artist_id="1", limit=999, ctx=mock_context)
 
-        call_params = app_ctx.client.get.call_args.kwargs["params"]
-        assert call_params["limit"] == 100
+        assert result["error"] == "Invalid limit: must be a whole number from 1 to 100"
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_rejects_non_numeric_id(self, mock_context, app_ctx):
@@ -699,7 +791,7 @@ class TestGetCollaborators:
         result = await get_collaborators(artist_id="../../admin", ctx=mock_context)
 
         assert "error" in result
-        assert "must be a numeric string" in result["error"]
+        assert "must be a Discogs id" in result["error"]
         app_ctx.client.get.assert_not_called()
 
 
@@ -760,9 +852,47 @@ class TestLookupRelease:
 
         app_ctx.client.get = AsyncMock(return_value=_mock_response({"releases": []}))
 
-        await lookup_release(provider="matrix", value="A1/B1 side", ctx=mock_context)
+        await lookup_release(provider="matrix", value="A1 B1 side #2?", ctx=mock_context)
 
-        assert app_ctx.client.get.call_args.args[0] == "http://test-api:8004/api/lookup/matrix/A1%2FB1%20side"
+        assert app_ctx.client.get.call_args.args[0] == "http://test-api:8004/api/lookup/matrix/A1%20B1%20side%20%232%3F"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("provider", ["barcode", "catalog_number", "matrix"])
+    @pytest.mark.parametrize(
+        ("value", "reason"),
+        [
+            ("", "must not be empty or blank"),
+            ("\t ", "must not be empty or blank"),
+            (".", "'.' is a path step, not a name"),
+            ("..", "'..' is a path step, not a name"),
+        ],
+    )
+    async def test_an_empty_or_dot_segment_value_is_refused_before_any_request(self, mock_context, app_ctx, provider, value, reason):
+        """`..` would climb to `/api/lookup`, `` leave `/api/lookup/<provider>/`: refuse them all."""
+        from mcp_server.server import lookup_release
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"releases": []}))
+
+        result = await lookup_release(provider=provider, value=value, ctx=mock_context)
+
+        assert result["error"] == f"Invalid value: {reason} (got {value!r})"
+        assert "/api/lookup/{provider}/{value}" in result["detail"]
+        app_ctx.client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", ["ABC 123/45", "A1/B1 side", "/"])
+    async def test_a_value_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx, value):
+        """The contracted `{value}` segment cannot carry `/`: say so instead of a false 404."""
+        from mcp_server.server import lookup_release
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+
+        result = await lookup_release(provider="catalog_number", value=value, ctx=mock_context)
+
+        assert result["error"].startswith("Unsupported value: a value containing '/' cannot be looked up yet")
+        assert "not a 'not found' answer" in result["detail"]
+        assert "404" not in result["error"]
+        app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_not_found(self, mock_context, app_ctx):
@@ -998,6 +1128,15 @@ class TestGetConsent:
         app_ctx.client.get.assert_not_called()
 
 
+def _confirmed():
+    """The SDK's injected answer when the collector accepted a consent grant."""
+    from mcp.server.elicitation import AcceptedElicitation
+
+    from mcp_server.tool_routing import ConsentGrantConfirmation
+
+    return AcceptedElicitation(data=ConsentGrantConfirmation(grant=True))
+
+
 class TestSetConsent:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("purpose", ["product_analytics", "model_training"])
@@ -1007,7 +1146,7 @@ class TestSetConsent:
 
         delegated_ctx.client.put = AsyncMock(return_value=_mock_response({"purpose": purpose, "granted": granted, "changed": True}))
 
-        result = await set_consent(purpose=purpose, granted=granted, ctx=delegated_context)
+        result = await set_consent(purpose=purpose, granted=granted, ctx=delegated_context, confirmation=_confirmed())
 
         assert result == {"purpose": purpose, "granted": granted, "changed": True}
         assert delegated_ctx.client.put.call_args.args[0] == f"http://test-api:8004/api/user/consent/{purpose}"
@@ -1216,19 +1355,89 @@ class TestLifespanTokenSource:
             assert app.app_token is None
 
 
+class TestBaseUrlNeverLogsCredentials:
+    """`API_BASE_URL` may carry credentials; the startup log and the adapter's error logs mask them."""
+
+    @pytest.mark.parametrize(
+        ("configured", "logged"),
+        [
+            ("http://user:hunter2@127.0.0.1:9/", "http://***:***@127.0.0.1:9/"),
+            ("https://hunter2@catalog-api.internal", "https://***@catalog-api.internal"),
+            ("http://catalog-api:8004/?token=hunter2&region=eu", "http://catalog-api:8004/?token=***&region=eu"),
+            ("http://catalog-api:8004/?api_key=hunter2&access_token=hunter2", "http://catalog-api:8004/?api_key=***&access_token=***"),
+            ("http://localhost:8004", "http://localhost:8004"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_startup_log_masks_userinfo_and_token_parameters(self, monkeypatch, configured, logged):
+        from structlog.testing import capture_logs
+
+        from mcp_server.server import app_lifespan
+
+        monkeypatch.setenv("API_BASE_URL", configured)
+        with capture_logs() as logs:
+            async with app_lifespan(MagicMock()) as app:
+                assert app.base_url == configured  # the client still uses the real value
+
+        ready = [entry for entry in logs if entry["event"] == "🚀 MCP server ready"]
+        assert [entry["api_base_url"] for entry in ready] == [logged]
+        assert "hunter2" not in repr(logs)
+
+    @pytest.mark.parametrize(
+        ("url", "redacted"),
+        [
+            ("http://user:pass@[::1]:8004/base", "http://***:***@[::1]:8004/base"),
+            ("http://user@host", "http://***@host"),
+            ("http://host/?Signature=abc&X-Amz-Credential=def&page=2", "http://host/?Signature=***&X-Amz-Credential=***&page=2"),
+            ("http://host/?password=&q=a+b", "http://host/?password=***&q=a+b"),
+            ("http://host/?q=a%20b", "http://host/?q=a%20b"),
+            ("http://user:pass@host:notaport", "<unparseable URL>"),
+        ],
+    )
+    def test_redact_url(self, url, redacted):
+        from mcp_server.catalog_api import redact_url
+
+        assert redact_url(url) == redacted
+
+    @pytest.mark.asyncio
+    async def test_a_failure_log_masks_the_base_url_in_the_exception(self):
+        from structlog.testing import capture_logs
+
+        from mcp_server.catalog_api import AppContext, api_get
+
+        base_url = "http://user:hunter2@catalog-api.internal:8004"
+        app = AppContext(client=verb_backed_client(), base_url=base_url)
+        app.client.get = AsyncMock(side_effect=httpx.ConnectError(f"cannot reach {base_url}/api/graph/stats"))
+
+        with capture_logs() as logs:
+            await api_get(app, "/api/graph/stats")
+
+        assert "hunter2" not in repr(logs)
+        assert logs[-1]["error"] == "ConnectError('cannot reach <API_BASE_URL>/api/graph/stats')"
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
 
 class TestMain:
-    def test_main_parses_transport(self):
-        """Verify main() parses --transport and calls mcp.run()."""
-        from mcp_server.server import main
+    @pytest.fixture(autouse=True)
+    def _no_bind_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in ("MCP_HOST", "MCP_PORT", "MCP_ALLOWED_HOSTS", "MCP_ALLOWED_ORIGINS", "MCP_HTTP_TOKEN", "MCP_HTTP_TOKEN_FILE"):
+            monkeypatch.delenv(name, raising=False)
 
-        with patch("mcp_server.server.mcp") as mock_mcp, patch("sys.argv", ["groovemap-mcp", "--transport", "streamable-http"]):
+    def test_main_parses_transport(self):
+        """Verify main() parses --transport and runs Streamable HTTP with the default settings."""
+        from mcp_server.server import main, mcp
+        from mcp_server.transport import HttpSettings
+
+        with (
+            patch("mcp_server.server.run_transport") as run_transport,
+            patch("sys.argv", ["groovemap-mcp", "--transport", "streamable-http"]),
+        ):
             main()
-            mock_mcp.run.assert_called_once_with(transport="streamable-http")
+            run_transport.assert_called_once_with(mcp, "streamable-http", HttpSettings())
 
     def test_main_default_stdio(self):
         from mcp_server.server import main
@@ -1240,13 +1449,19 @@ class TestMain:
     def test_main_transport_equals_syntax(self):
         from mcp_server.server import main
 
-        with patch("mcp_server.server.mcp") as mock_mcp, patch("sys.argv", ["groovemap-mcp", "--transport=streamable-http"]):
+        with patch("mcp_server.server.run_transport") as run_transport, patch("sys.argv", ["groovemap-mcp", "--transport=streamable-http"]):
             main()
-            mock_mcp.run.assert_called_once_with(transport="streamable-http")
+            assert run_transport.call_args.args[1] == "streamable-http"
 
-    def test_main_invalid_transport_falls_back_to_stdio(self):
+    def test_main_invalid_transport_exits_2_without_serving(self, capsys):
         from mcp_server.server import main
 
-        with patch("mcp_server.server.mcp") as mock_mcp, patch("sys.argv", ["groovemap-mcp", "--transport", "invalid"]):
+        with (
+            patch("mcp_server.server.mcp") as mock_mcp,
+            patch("sys.argv", ["groovemap-mcp", "--transport", "invalid"]),
+            pytest.raises(SystemExit) as exit_info,
+        ):
             main()
-            mock_mcp.run.assert_called_once_with(transport="stdio")
+        assert exit_info.value.code == 2
+        mock_mcp.run.assert_not_called()
+        assert "usage:" in capsys.readouterr().err

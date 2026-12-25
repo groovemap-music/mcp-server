@@ -545,16 +545,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "groovemap-commitizen-rule"
+version = "0.1.0"
+source = { editable = "tools/commitizen-rule" }
+dependencies = [
+    { name = "commitizen" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "commitizen", specifier = ">=4.19.2" }]
+
+[[package]]
 name = "groovemap-mcp-server"
 version = "0.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "groovemap-agent-tools" },
     { name = "groovemap-runtime", extra = ["otel", "otel-http"] },
     { name = "httpx" },
     { name = "mcp", extra = ["cli"] },
     { name = "meteorjson" },
+    { name = "starlette" },
     { name = "structlog" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -562,6 +576,7 @@ dev = [
     { name = "build" },
     { name = "commitizen" },
     { name = "cyclonedx-bom" },
+    { name = "groovemap-commitizen-rule" },
     { name = "mypy" },
     { name = "pip-audit" },
     { name = "pip-licenses" },
@@ -575,12 +590,15 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.15.0" },
     { name = "groovemap-agent-tools", git = "https://github.com/groovemap-music/python-libraries.git?subdirectory=agent-tools&rev=a81314453ac6d72870d415567d0fac330e5a9278" },
     { name = "groovemap-runtime", extras = ["otel", "otel-http"], git = "https://github.com/groovemap-music/python-libraries.git?rev=a81314453ac6d72870d415567d0fac330e5a9278" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "mcp", extras = ["cli"], specifier = ">=2.2.0" },
     { name = "meteorjson", specifier = ">=3.13.0,<4" },
+    { name = "starlette", specifier = ">=1.6.0" },
     { name = "structlog", specifier = ">=26.1.0" },
+    { name = "uvicorn", specifier = ">=0.52.4" },
 ]
 
 [package.metadata.requires-dev]
@@ -588,6 +606,7 @@ dev = [
     { name = "build", specifier = ">=1.6.1" },
     { name = "commitizen", specifier = ">=4.19.2" },
     { name = "cyclonedx-bom", specifier = ">=7.5.0" },
+    { name = "groovemap-commitizen-rule", editable = "tools/commitizen-rule" },
     { name = "mypy", specifier = ">=2.4.0" },
     { name = "pip-audit", specifier = ">=2.10.1" },
     { name = "pip-licenses", specifier = ">=5.5.5" },

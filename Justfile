@@ -7,7 +7,7 @@ setup:
     just hygiene --fetch
     uv sync --dev --frozen
 
-source-check: format-check lint docs-check contract-check
+source-check: format-check lint docs-check public-docs-check contract-check
 
 format-check:
     uv run ruff format --check .
@@ -17,6 +17,9 @@ lint:
 
 docs-check:
     uv run python scripts/check-docs.py
+
+public-docs-check:
+    uv run python scripts/check_public_docs.py
 
 contract-check:
     uv run python scripts/check-contracts.py
@@ -57,7 +60,7 @@ hygiene *args:
     fi
     exec python3 -I -B "$script" "$@"
 
-ci-check: source-check typecheck protocol-check automation-check bump-preview
+ci-check: source-check typecheck protocol-check automation-check bump-preview sdist-check
 
 check: ci-check secret-scan coverage build install-check license-check (hygiene "--base" "origin/main")
 
@@ -73,8 +76,12 @@ test:
 
 coverage: test
 
+# First-answer smoke test: initialize, then get_graph_stats, against API_BASE_URL.
+smoke:
+    uv run python scripts/smoke.py
+
 protocol-check:
-    uv run pytest tests/test_mcp_tools_regression.py tests/test_contract.py
+    uv run pytest tests/test_mcp_tools_regression.py tests/test_contract.py tests/test_tool_safety.py
 
 build:
     uv build --out-dir dist --clear
@@ -88,6 +95,10 @@ image: prepare-image
     bash scripts/build-image.sh
     bash scripts/check-image.sh
 
+# Fails if the sdist holds anything outside its allow list (private tracker state, env files, caches).
+sdist-check:
+    uv run python scripts/check-sdist.py
+
 install-check: build
     bash scripts/install-check.sh
 
@@ -95,8 +106,12 @@ license-check:
     uv run python scripts/check-license.py
     uv run pip-licenses --fail-on "GPL-2.0-only;GPL-3.0-only;AGPL-3.0-only"
 
+# Audit the exact locked set (every group) that CI installs and the image ships, not whatever an older
+# local .venv still holds. The git-sourced first-party libraries are not on PyPI, so they have no advisories to read.
 audit:
-    uv run pip-audit
+    mkdir -p .build
+    uv export --frozen --all-groups --no-emit-project --no-emit-package groovemap-runtime --no-emit-package groovemap-agent-tools --output-file .build/audit-requirements.txt >/dev/null
+    uv run pip-audit --strict --disable-pip --require-hashes --requirement .build/audit-requirements.txt
 
 bump-preview:
     uv run python scripts/check_bump_preview.py
@@ -109,6 +124,3 @@ bump:
 
 release-dry-run: check prepare-image
     bash scripts/release-dry-run.sh
-
-history-rehearsal source-repository output-directory:
-    PLANNING_ARCHIVE_REPO="${PLANNING_ARCHIVE_REPO}" bash scripts/rehearse-history-sanitization.sh "{{source-repository}}" "{{output-directory}}"

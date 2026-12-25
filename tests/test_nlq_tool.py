@@ -2,15 +2,16 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
 import pytest
+
+from tests.conftest import json_response, verb_backed_client
 
 
 @pytest.fixture
 def app_ctx():
     from mcp_server.server import AppContext
 
-    client = MagicMock(spec=httpx.AsyncClient)
+    client = verb_backed_client()
     return AppContext(client=client, base_url="http://test-api:8004")
 
 
@@ -22,10 +23,7 @@ def mock_context(app_ctx):
 
 
 def _mock_response(json_data: dict, status_code: int = 200) -> MagicMock:
-    resp = MagicMock(spec=httpx.Response)
-    resp.json.return_value = json_data
-    resp.status_code = status_code
-    return resp
+    return json_response(json_data, status_code)
 
 
 class TestNLQQueryTool:

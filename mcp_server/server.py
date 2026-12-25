@@ -1,19 +1,25 @@
 """Compose the GrooveMap MCP server, its runtime resources, and transport."""
 
+import asyncio
 import sys
 from collections.abc import AsyncIterator  # noqa: TC003 -- inspected by the MCP SDK
-from contextlib import asynccontextmanager
-from os import getenv
+from contextlib import asynccontextmanager, suppress
+from os import environ, getenv
+from typing import TYPE_CHECKING
 
 import httpx
 import structlog
 from common import instrument_httpx, setup_telemetry, shutdown_telemetry, start_event_loop_monitor
-from mcp.server import MCPServer
 
-from mcp_server.catalog_api import AppContext
-from mcp_server.registration import register_tools
-from mcp_server.transport import run_transport, select_transport
+from mcp_server import __version__
+from mcp_server.catalog_api import AppContext, probe_catalog_api, redact_url
+from mcp_server.registration import GrooveMapServer, register_tools, withdraw_delegated_tools
+from mcp_server.telemetry_exit import flush_telemetry_on_exit, shutdown_timeout_from_env
+from mcp_server.transport import HttpSettingsError, http_settings_from_env, register_health_route, run_transport, select_transport
 
+
+if TYPE_CHECKING:
+    from mcp.server import MCPServer
 
 __all__ = [
     "AppContext",
@@ -42,25 +48,38 @@ logger = structlog.get_logger(__name__)
 
 
 @asynccontextmanager
-async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:  # noqa: ARG001
+async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
     """Create and instrument the concrete Catalog API client for one server run.
 
     The delegated app token is read here and only here. Reading it once at startup is what
     makes it a deployment setting rather than something an agent can supply: no tool takes
     it as an argument, and a tool cannot reach the environment through the lifespan state.
-    Its presence is logged; its value never is.
+    Without it the delegated tools are withdrawn before the server answers any request, so
+    the server advertises only the catalog tools it can actually run. Its presence is
+    logged; its value never is. The base URL is logged with any credentials it carries
+    (userinfo, a token query parameter) masked.
     """
     base_url = getenv("API_BASE_URL", "http://localhost:8004")
     app_token = getenv("GROOVEMAP_CATALOG_APP_TOKEN") or None
+    if app_token is None:
+        withdraw_delegated_tools(server)
     async with httpx.AsyncClient(timeout=30.0) as client:
         instrument_httpx(client)
         start_event_loop_monitor()
-        logger.info("🚀 MCP server ready", api_base_url=base_url, delegation_configured=app_token is not None)
-        yield AppContext(client=client, base_url=base_url, app_token=app_token)
+        logger.info("🚀 MCP server ready", api_base_url=redact_url(base_url), delegation_configured=app_token is not None)
+        app = AppContext(client=client, base_url=base_url, app_token=app_token)
+        # In the background, so a Catalog API that hangs never delays the first `initialize`.
+        probe = asyncio.create_task(probe_catalog_api(app))
+        try:
+            yield app
+        finally:
+            probe.cancel()
+            with suppress(asyncio.CancelledError):
+                await probe
         logger.info("👋 MCP server shut down")
 
 
-mcp = MCPServer(
+mcp = GrooveMapServer(
     "GrooveMap",
     lifespan=app_lifespan,
     instructions=(
@@ -68,6 +87,7 @@ mcp = MCPServer(
         "'get_*_details' for deep info, 'find_path' for connections, "
         "'get_trends' for timelines, 'get_graph_stats' for an overview, "
         "'get_collaborators' for artist collaboration networks, "
+        "'nlq_query' to ask a multi-entity question in plain language, "
         "'get_genre_tree' for the full genre/style hierarchy, and 'lookup_release' to "
         "resolve a barcode, catalogue number, or matrix inscription straight off a record. "
         "When the deployment configures delegation, 'record_recommendation_outcome' reports "
@@ -94,16 +114,25 @@ mcp = MCPServer(
     get_consent,
     set_consent,
 ) = register_tools(mcp)
+register_health_route(mcp)
 
 
 def main() -> None:
     """Run the configured MCP transport, with telemetry bracketing its lifecycle."""
-    transport = select_transport(sys.argv[1:])
+    transport = select_transport(sys.argv[1:], __version__)
+    settings = None
+    if transport == "streamable-http":
+        try:
+            settings = http_settings_from_env(environ)
+        except HttpSettingsError as error:
+            sys.exit(f"groovemap-mcp: {error}")
+    shutdown_timeout_s = shutdown_timeout_from_env(environ)
     setup_telemetry("mcp-server")
     try:
-        run_transport(mcp, transport)
+        run_transport(mcp, transport, settings)
     finally:
-        shutdown_telemetry()
+        # Bounded: a collector that is down must not hold a finished session open.
+        flush_telemetry_on_exit(shutdown_telemetry, shutdown_timeout_s)
 
 
 if __name__ == "__main__":

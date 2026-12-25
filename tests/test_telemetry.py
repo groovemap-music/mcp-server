@@ -16,6 +16,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
+from tests.conftest import json_response, verb_backed_client
+
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -93,7 +95,7 @@ def app_ctx() -> Any:
     """Create an AppContext with a mocked httpx client (mirrors tests/test_server.py)."""
     from mcp_server.server import AppContext
 
-    client = MagicMock(spec=httpx.AsyncClient)
+    client = verb_backed_client()
     return AppContext(client=client, base_url="http://test-api:8004")
 
 
@@ -106,10 +108,7 @@ def mock_context(app_ctx: Any) -> Any:
 
 
 def _mock_response(json_data: dict[str, Any], status_code: int = 200) -> httpx.Response:
-    resp = MagicMock(spec=httpx.Response)
-    resp.json.return_value = json_data
-    resp.status_code = status_code
-    return resp
+    return json_response(json_data, status_code)
 
 
 def _data_points(reader: InMemoryMetricReader, metric_name: str) -> list[Any]:
@@ -320,7 +319,7 @@ class TestMainTelemetryLifecycle:
         monkeypatch.setattr(server.sys, "argv", ["groovemap-mcp"])
         calls: list[str] = []
         monkeypatch.setattr(server, "setup_telemetry", lambda name: calls.append(f"setup:{name}"))
-        monkeypatch.setattr(server, "shutdown_telemetry", lambda: calls.append("shutdown"))
+        monkeypatch.setattr(server, "shutdown_telemetry", lambda _timeout_s: calls.append("shutdown"))
         monkeypatch.setattr(server.mcp, "run", lambda **kwargs: calls.append(f"run:{kwargs.get('transport')}"))
 
         server.main()
@@ -334,7 +333,7 @@ class TestMainTelemetryLifecycle:
         monkeypatch.setattr(server.sys, "argv", ["groovemap-mcp"])
         calls: list[str] = []
         monkeypatch.setattr(server, "setup_telemetry", lambda name: calls.append(f"setup:{name}"))
-        monkeypatch.setattr(server, "shutdown_telemetry", lambda: calls.append("shutdown"))
+        monkeypatch.setattr(server, "shutdown_telemetry", lambda _timeout_s: calls.append("shutdown"))
 
         def _raise(**kwargs: Any) -> None:
             raise RuntimeError("client disconnected")
@@ -350,10 +349,12 @@ class TestMainTelemetryLifecycle:
         import mcp_server.server as server
 
         monkeypatch.setattr(server.sys, "argv", ["groovemap-mcp", "--transport", "streamable-http"])
+        for name in ("MCP_HOST", "MCP_PORT", "MCP_HTTP_TOKEN", "MCP_HTTP_TOKEN_FILE"):
+            monkeypatch.delenv(name, raising=False)
         calls: list[str] = []
         monkeypatch.setattr(server, "setup_telemetry", lambda name: calls.append(f"setup:{name}"))
-        monkeypatch.setattr(server, "shutdown_telemetry", lambda: calls.append("shutdown"))
-        monkeypatch.setattr(server.mcp, "run", lambda **kwargs: calls.append(f"run:{kwargs.get('transport')}"))
+        monkeypatch.setattr(server, "shutdown_telemetry", lambda _timeout_s: calls.append("shutdown"))
+        monkeypatch.setattr(server, "run_transport", lambda _mcp, transport, _settings: calls.append(f"run:{transport}"))
 
         server.main()
 
