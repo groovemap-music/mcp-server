@@ -130,6 +130,19 @@ def test_ordinary_uses_lines_pass() -> None:
     assert verifier.parse_workflow("ci.yml", text) == []
 
 
+def test_bare_carriage_return_in_workflow_file_is_rejected(tmp_path: Path) -> None:
+    # Write the raw bytes and go through the file-reading path: read_text would turn a bare CR into LF.
+    (tmp_path / "ci.yml").write_bytes(f"    {USES}@{SHA} # v0.1.0\r    run: x\n".encode())
+    with pytest.raises(verifier.PinError, match="carriage return"):
+        verifier.load_pins(tmp_path)
+
+
+def test_invalid_utf8_workflow_file_fails_the_check(tmp_path: Path) -> None:
+    (tmp_path / "ci.yml").write_bytes(b"    run: \xff\xfe\n")
+    with pytest.raises(UnicodeDecodeError):
+        verifier.load_pins(tmp_path)
+
+
 def test_repository_workflows_are_pinned_to_one_verified_shape() -> None:
     pins = verifier.load_pins(ROOT / ".github" / "workflows")
     assert {(f, r) for f, r, _, _ in pins} == {("ci.yml", "reusable-ci.yml"), ("release.yml", "reusable-release.yml")}
