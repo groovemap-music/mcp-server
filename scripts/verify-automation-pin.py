@@ -61,7 +61,8 @@ def load_pins(workflows: Path) -> list[tuple[str, str, str, str]]:
     files = sorted(p for p in workflows.iterdir() if p.suffix in {".yml", ".yaml"})
     pins: list[tuple[str, str, str, str]] = []
     for path in files:
-        pins.extend(parse_workflow(path.name, path.read_text(encoding="utf-8")))
+        # Decode the raw bytes: read_text() would translate a bare CR to LF before parse_workflow sees it.
+        pins.extend(parse_workflow(path.name, path.read_bytes().decode("utf-8")))
     return pins
 
 
