@@ -108,9 +108,12 @@ license-check:
 
 # Audit the exact locked set (every group) that CI installs and the image ships, not whatever an older
 # local .venv still holds. The git-sourced first-party libraries are not on PyPI, so they have no advisories to read.
+# The local path package groovemap-commitizen-rule is this repo's own code: uv exports it as an unhashed
+# `-e ./tools/commitizen-rule` line, which pip-audit --require-hashes refuses. Its third-party dependencies
+# (commitizen and friends) stay in the export. tests/test_audit_export.py keeps this list in step with [tool.uv.sources].
 audit:
     mkdir -p .build
-    uv export --frozen --all-groups --no-emit-project --no-emit-package groovemap-runtime --no-emit-package groovemap-agent-tools --output-file .build/audit-requirements.txt >/dev/null
+    uv export --frozen --all-groups --no-emit-project --no-emit-package groovemap-runtime --no-emit-package groovemap-agent-tools --no-emit-package groovemap-commitizen-rule --output-file .build/audit-requirements.txt >/dev/null
     uv run pip-audit --strict --disable-pip --require-hashes --requirement .build/audit-requirements.txt
 
 bump-preview:
