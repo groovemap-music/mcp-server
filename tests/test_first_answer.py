@@ -60,7 +60,7 @@ def _smoke(api_base_url: str) -> subprocess.CompletedProcess[str]:
 def test_the_documented_smoke_command_exists_and_is_documented() -> None:
     assert "just smoke" in README
     assert "Get a Catalog API" in README
-    assert "\nsmoke:\n" in (ROOT / "justfile").read_text(encoding="utf-8")
+    assert "\nsmoke:\n" in (ROOT / "Justfile").read_text(encoding="utf-8")
 
 
 @pytest.mark.integration
