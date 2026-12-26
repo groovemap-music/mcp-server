@@ -2,6 +2,78 @@
 
 All notable changes to this project will be documented here by Commitizen.
 
+## v0.4.0 (2026-12-25)
+
+### Release notes
+
+#### Breaking changes
+
+These changes need action from existing deployments and callers. Each item says what to do.
+
+- **Streamable HTTP needs a bearer token off loopback.** A bind to any address other than loopback
+  requires `MCP_HTTP_TOKEN` or `MCP_HTTP_TOKEN_FILE`, and the server refuses to start without one. The
+  image binds `0.0.0.0`, so the image refuses to start without a token. Set one, send
+  `Authorization: Bearer <token>` from every client, and list a reverse proxy's public host in
+  `MCP_ALLOWED_HOSTS` (and its origin in `MCP_ALLOWED_ORIGINS`). `GET /health` needs no token.
+- **Delegated tools are withdrawn without a delegated token.** `get_consent`, `set_consent` and
+  `record_recommendation_outcome` are no longer listed unless `GROOVEMAP_CATALOG_APP_TOKEN` is set.
+  Set the token, or stop calling those tools.
+- **`set_consent` grants only after the client confirms.** A grant asks the person through MCP form
+  elicitation and is sent to the collector only when they accept. A decline, a cancel, a "no", or a
+  client without form elicitation grants nothing. Revocations are not asked about, so use an
+  elicitation-capable client to grant consent.
+- **Out-of-range numbers are refused, not clamped.** `limit` must be from 1 to 100 and `max_depth` from
+  1 to 10. Before, these were silently clamped. A value outside the range now returns an error.
+- **Discogs ids must be whole numbers.** `artist_id`, `label_id` and `release_id` must be a whole number
+  from 1 to 9223372036854775807, given as a number or as at most 19 ASCII digits. Before, any string
+  went to the Catalog API. Send the numeric id.
+- **Route values that name nothing, or contain `/`, are refused.** An empty or blank value, `.` or `..`
+  is refused before any request is sent. A value containing `/` is refused with an error that says so,
+  not reported as "not found". Use an identifier or name without `/`; `find_path` and `get_trends`
+  accept such names as query parameters.
+- **Arguments over their caps are refused.** Each free-text and list argument has a cap, published in
+  its input schema. A Catalog API reply over 1 MiB is also refused. Narrow the request.
+- **`record_recommendation_outcome` refuses blank ids.** `impression_id` and `item_id` must not be blank.
+  Before, an empty id was posted.
+- **The command line rejects unknown options and transports.** An unknown option, or an unknown
+  `--transport` value, exits with status 2 instead of starting stdio. `--help` and `--version` print and
+  exit 0 without starting a server. Fix any launcher that passes extra arguments.
+
+#### Other changes
+
+- Every tool now carries MCP annotations: the catalog reads and `get_consent` are read-only, `set_consent`
+  is a destructive write, and `record_recommendation_outcome` is an additive write.
+- Tool failures return MCP error results that say why, instead of a generic failure.
+- Telemetry shutdown is bounded by `GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` (default 2 seconds), so a
+  collector that is down no longer holds a finished session open.
+- The source distribution ships only an explicit allow list of files.
+
+### Fix
+
+- **audit**: exclude the local commitizen rule from the audit export
+- **tests**: open Justfile by its tracked name in the smoke test
+- **security**: reject a bare carriage return in workflow files read by the automation pin check
+- **build**: ship py.typed so the Typing :: Typed claim is true
+- **tools**: publish argument rules in the input schemas and refuse bad arguments readably
+- **build**: restrict the sdist to an explicit allow list and check it
+- **cli**: parse arguments with argparse so --help, --version and bad transports do not start a server
+- **telemetry**: bound the exit flush when the collector is down
+- **release**: read the version from commit subjects, and reject an empty release
+- **catalog-api**: name the endpoint and what came back when a reply is not a JSON object
+- **tools**: say what each tool takes, limits and returns, and list the valid medium ids
+- **onboarding**: get a stranger from the README to a first answer
+- **audit**: audit the hashed lock export and guard the lock against orjson
+- **transport**: serve Streamable HTTP through a published port behind a required bearer token
+- **tools**: refuse empty, blank, `.` and `..` route segment values
+- **tools**: mark writes, offer delegated tools only with a token, and confirm consent grants
+- **server**: mask credentials in the logged Catalog API base URL
+- **tools**: send failures as MCP error results with the real reason
+- **tools**: bound every tool's arguments and the Catalog API reply
+- **tools**: refuse slash values instead of reporting a false not-found
+- **packaging**: promote patched JSON runtime metadata (#26)
+- **packaging**: promote patched runtime and exact wheel install
+- **security**: replace vulnerable JSON codec with patched compatibility bridge
+
 ## v0.3.0 (2026-12-01)
 
 ### Release notes
