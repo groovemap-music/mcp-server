@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented here by Commitizen.
 
-## Unreleased
+## v0.4.0 (2026-12-25)
 
 ### Release notes
 
@@ -47,6 +47,32 @@ These changes need action from existing deployments and callers. Each item says 
 - Telemetry shutdown is bounded by `GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT` (default 2 seconds), so a
   collector that is down no longer holds a finished session open.
 - The source distribution ships only an explicit allow list of files.
+
+### Fix
+
+- **audit**: exclude the local commitizen rule from the audit export
+- **tests**: open Justfile by its tracked name in the smoke test
+- **security**: reject a bare carriage return in workflow files read by the automation pin check
+- **build**: ship py.typed so the Typing :: Typed claim is true
+- **tools**: publish argument rules in the input schemas and refuse bad arguments readably
+- **build**: restrict the sdist to an explicit allow list and check it
+- **cli**: parse arguments with argparse so --help, --version and bad transports do not start a server
+- **telemetry**: bound the exit flush when the collector is down
+- **release**: read the version from commit subjects, and reject an empty release
+- **catalog-api**: name the endpoint and what came back when a reply is not a JSON object
+- **tools**: say what each tool takes, limits and returns, and list the valid medium ids
+- **onboarding**: get a stranger from the README to a first answer
+- **audit**: audit the hashed lock export and guard the lock against orjson
+- **transport**: serve Streamable HTTP through a published port behind a required bearer token
+- **tools**: refuse empty, blank, `.` and `..` route segment values
+- **tools**: mark writes, offer delegated tools only with a token, and confirm consent grants
+- **server**: mask credentials in the logged Catalog API base URL
+- **tools**: send failures as MCP error results with the real reason
+- **tools**: bound every tool's arguments and the Catalog API reply
+- **tools**: refuse slash values instead of reporting a false not-found
+- **packaging**: promote patched JSON runtime metadata (#26)
+- **packaging**: promote patched runtime and exact wheel install
+- **security**: replace vulnerable JSON codec with patched compatibility bridge
 
 ## v0.3.0 (2026-12-01)
 
