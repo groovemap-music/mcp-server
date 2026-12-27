@@ -74,7 +74,7 @@ require(
     "uv run python scripts/check-docs.py",
     "uv run python scripts/check-contracts.py",
     "uv run python scripts/check-automation.py",
-    "secret-scan:\n",
+    "secret-scan:\n    gitleaks git --redact --no-banner --log-opts='--full-history --all --diff-merges=separate'\n    gitleaks dir . --redact --no-banner\n",
     "coverage: test",
     "setup:\n    just hygiene --fetch\n    uv sync --dev --frozen\n",
     'check: ci-check secret-scan coverage build install-check license-check (hygiene "--base" "origin/main")\n',
@@ -97,15 +97,16 @@ assert "\nsecurity:\n" not in justfile
 require(
     release,
     '  push:\n    tags: ["v*"]\n',
-    "  attestations: write",
-    "  id-token: write",
-    "  packages: write",
-    "uses: groovemap-music/automation/.github/workflows/reusable-release.yml@",
+    "\npermissions:\n  contents: read\n\njobs:\n  release:\n",
+    "  release:\n    permissions:\n      attestations: write\n      contents: write\n      id-token: write\n      packages: write\n    uses: groovemap-music/automation/.github/workflows/reusable-release.yml@",
     "repository-name: mcp-server",
     "release-command: just release-dry-run",
     "publish-image: true",
     "prepare-image-command: just prepare-image",
 )
+# contents: write is granted to the release calling job only, and the GitHub Release stays off.
+assert release.count("contents: write") == 1, "only the release calling job grants contents: write"
+assert "publish-github-release" not in release, "publish-github-release stays off"
 # Every image-publishing job releases one index for both native platforms.
 assert release.count("      platforms: linux/amd64,linux/arm64\n") == release.count("      publish-image: true\n"), (
     "every image-publishing release job must set platforms: linux/amd64,linux/arm64"

@@ -1,0 +1,5 @@
+# Reviewed exceptions for the publication-hygiene scan (approved 2026-12-26).
+# The first entry is an old local path in published history, which is not rewritten.
+# The account is the container service user in the Dockerfile, not a person.
+07c7371cc8d95854e276f3caade86ca04f0fb7fd docs/extraction.md
+account: groovemap
