@@ -580,8 +580,9 @@ async def nlq_query(
 
     A question not already answered in the public cache needs the server to be configured with
     an app token that has the nlq:query scope, and counts against that token owner's daily
-    allowance and a global daily budget; when either refuses, the result is an error naming
-    the reason.
+    allowance and a global daily budget. A cached question is answered even when the token is
+    refused. Otherwise a refusal is an error naming the reason: sign-in required, daily
+    question limit reached, or too many questions in a short time.
 
     Args:
         query: The question in plain language, at most 500 characters.
