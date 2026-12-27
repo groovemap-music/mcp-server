@@ -74,7 +74,7 @@ require(
     "uv run python scripts/check-docs.py",
     "uv run python scripts/check-contracts.py",
     "uv run python scripts/check-automation.py",
-    "secret-scan:\n",
+    "secret-scan:\n    gitleaks git --redact --no-banner --log-opts='--full-history --all --diff-merges=separate'\n    gitleaks dir . --redact --no-banner\n",
     "coverage: test",
     "setup:\n    just hygiene --fetch\n    uv sync --dev --frozen\n",
     'check: ci-check secret-scan coverage build install-check license-check (hygiene "--base" "origin/main")\n',

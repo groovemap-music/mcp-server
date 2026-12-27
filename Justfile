@@ -25,7 +25,7 @@ contract-check:
     uv run python scripts/check-contracts.py
 
 secret-scan:
-    gitleaks git --redact --no-banner
+    gitleaks git --redact --no-banner --log-opts='--full-history --all --diff-merges=separate'
     gitleaks dir . --redact --no-banner
 
 automation-check:
