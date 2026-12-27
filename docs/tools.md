@@ -129,7 +129,7 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
 
   | Arguments | Cap |
   | --- | --- |
-  | `nlq_query` `query` | 2,000 characters |
+  | `nlq_query` `query` | 500 characters (Catalog API refuses more) |
   | `search` `query`; `find_path` `from_name` and `to_name`; `get_trends` `name`; `get_genre_details` `genre_name`; `get_style_details` `style_name` | 500 characters |
   | `lookup_release` `value` | 200 characters |
   | `search` `media` and `country` | 64 entries of at most 100 characters each |

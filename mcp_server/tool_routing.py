@@ -228,7 +228,8 @@ _CHOICE_CHARS = 32
 _TYPES_CHARS = 64
 _NAME_CHARS = 500
 _SEARCH_QUERY_CHARS = 500
-_NLQ_QUERY_CHARS = 2_000
+# Catalog API refuses a longer question with a 400 (NLQ_MAX_QUERY_LENGTH), so refuse it here first.
+_NLQ_QUERY_CHARS = 500
 _LOOKUP_VALUE_CHARS = 200
 _UUID_CHARS = 64
 _FILTER_LIST = _ListCap(items=64, chars=100)
@@ -577,8 +578,14 @@ async def nlq_query(
     Use this for complex questions that span multiple entities or relationships.
     Returns a JSON object with the answer and the entities it refers to.
 
+    A question not already answered in the public cache needs the server to be configured with
+    an app token that has the nlq:query scope, and counts against that token owner's daily
+    allowance and a global daily budget. A cached question is answered even when the token is
+    refused. Otherwise a refusal is an error naming the reason: sign-in required, daily
+    question limit reached, or too many questions in a short time.
+
     Args:
-        query: The question in plain language, at most 2,000 characters.
+        query: The question in plain language, at most 500 characters.
 
     Examples:
     - "Find artists who recorded for both Factory Records and Rough Trade"

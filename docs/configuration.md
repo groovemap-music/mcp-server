@@ -11,11 +11,27 @@ Streamable HTTP adds four listener settings, described under
 [Streamable HTTP bind](#streamable-http-bind).
 
 `app_lifespan` reads both once at startup. The server reads no other credential variable,
-and it adds an authorization header only to the delegated routes — every catalog route is
+and it adds an authorization header only to the delegated routes and to `/api/nlq/query` — every other catalog route is
 still requested with no credential at all, so the server and its Catalog API connection
 belong inside a trusted deployment boundary either way. With
 `GROOVEMAP_CATALOG_APP_TOKEN` unset the server does not offer the delegated tools.
 See [transports and security](security.md).
+
+## Natural language questions
+
+Catalog API answers a question from its public cache for anyone, but runs a new one only for a
+caller whose app token has the `nlq:query` scope; each such question counts against the token
+owner's daily allowance and a global daily budget. `nlq_query` sends `GROOVEMAP_CATALOG_APP_TOKEN`
+on `/api/nlq/query`, so that token needs the `nlq:query` scope (in addition to the delegated
+scopes, if the delegated tools are used). Catalog API refuses a token that is revoked or lacks
+the scope with a 401 before it reads the cache, so on a 401 the server asks once more without the
+token: a cached question is still answered. If that second request is also refused with 401, the
+tool reports `sign-in required`, saying the configured token was refused (revoked or without the
+scope), or that none is configured. No other status is retried. A daily allowance or budget
+refusal (429) is reported as `daily question limit reached`, and the per-minute rate limit as
+`too many questions in a short time, try again shortly`; both carry `retry_after_seconds` when
+Catalog API gives one. Any other 429 is reported as a plain `API returned HTTP 429`.
+Questions are limited to 500 characters.
 
 ## Delegated app token
 
