@@ -5,14 +5,16 @@ on:
     tags: ["v*"]
 
 permissions:
-  attestations: write
   contents: read
-  id-token: write
-  packages: write
 
 jobs:
   release:
-    uses: groovemap-music/automation/.github/workflows/reusable-release.yml@8e00573c94eac5e4f9a5cad6b989b51f6572fde5 # v0.1.0
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    uses: groovemap-music/automation/.github/workflows/reusable-release.yml@6bd94e1e66276b66504ad5b76854a80577f669a9 # v0.4.0
     with:
       runner: ubuntu-24.04
       repository-name: mcp-server

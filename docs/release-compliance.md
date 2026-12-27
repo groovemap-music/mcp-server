@@ -40,7 +40,7 @@ flowchart TD
 The thin CI and release callers pin `groovemap-music/automation` by a reviewed forty-character
 commit and its release tag, written exactly `@<40 lowercase hex> # vX.Y.Z`: `ci.yml` pins
 `reusable-ci.yml` and `release.yml` pins `reusable-release.yml`, both at the same release
-(currently `8e00573c94eac5e4f9a5cad6b989b51f6572fde5 # v0.1.0`). Dependabot moves the pin release
+(currently `6bd94e1e66276b66504ad5b76854a80577f669a9 # v0.4.0`). Dependabot moves the pin release
 by release. `scripts/check-automation.py` checks only the shape of the pin, so a bump needs no
 other edit.
 
