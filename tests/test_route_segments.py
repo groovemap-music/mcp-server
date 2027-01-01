@@ -3,13 +3,9 @@
 The producer's `/api/node/{node_id}` and `/api/lookup/{provider}/{value}` take a genre or style
 name, or a catalogue identifier, as a route segment. These tests serve those exact contract
 templates with Starlette's router (the same routing catalog-api runs on), call the MCP tools
-through a real httpx client, and check what the route actually received. A value the route can
-carry must arrive intact; a value it cannot carry must be refused with an error that says so,
-never answered with the 404 a real miss gets.
-
-When the contract promotes a slash-carrying route (gm-catalog-api-nhs4, then
-gm-mcp-server-doj5 here), `test_slash_handling_follows_what_the_contract_route_can_carry`
-fails until the tools send the slash and return the producer's answer.
+through a real httpx client, and check what the route actually received. Both
+are `:path` routes since catalog-api v0.22.0, so a value holding a slash must arrive whole and
+encoded; an empty value or a dot segment is refused before any request (gm-mcp-server-doj5).
 """
 
 import json
@@ -126,35 +122,33 @@ async def test_unrefused_dot_segments_leave_the_contracted_route() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool", TOOLS)
-async def test_slash_handling_follows_what_the_contract_route_can_carry(tool: str) -> None:
-    """Right answer when the contracted route carries a slash; an explicit refusal when it cannot."""
+@pytest.mark.parametrize("value", ["Funk / Soul", "AC/DC", "ABC 123/45", "/", "a//b"])
+async def test_a_value_with_a_slash_arrives_whole_and_encoded(tool: str, value: str) -> None:
     app, received = _producer()
-    value = "Funk / Soul" if tool != "lookup_release" else "ABC 123/45"
-    probe = "/api/node/a%2Fb?type=genre" if tool != "lookup_release" else "/api/lookup/catalog_number/a%2Fb"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://catalog-api") as client:
-        route_carries_slash = (await client.get(probe)).status_code == 200
-    received.clear()
 
     result = await _call(tool, value, _context(app))
 
-    if route_carries_slash:
-        assert result == _answer(tool, value)
-    else:
-        assert result["error"].startswith("Unsupported ")
-        assert "cannot be looked up yet" in result["error"]
-        assert "not a 'not found' answer" in result["detail"]
-        assert "404" not in json.dumps(result)
-        assert received == []
+    assert result == _answer(tool, value)
+    assert len(received) == 1
+    assert "%2F" not in received[0]  # the route saw the decoded path; the value is whole in the answer
 
 
 @pytest.mark.asyncio
-async def test_the_contracted_segment_drops_a_slash_today() -> None:
-    """Why the refusal exists: the promoted plain segment answers 404 to an encoded slash.
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("value", ["a/../b", "a/./b", "../x", "x/..", "a\\..\\b"])
+async def test_a_dot_step_inside_a_value_is_refused_and_nothing_is_sent(tool: str, value: str) -> None:
+    app, received = _producer()
 
-    This fails once the contract promotes a slash-carrying route; remove the refusal in
-    `tool_routing._path_segment` then (gm-mcp-server-doj5).
-    """
+    result = await _call(tool, value, _context(app))
+
+    assert result["error"].startswith(f"Invalid {ARGUMENT[tool]}: ")
+    assert received == []
+
+
+@pytest.mark.asyncio
+async def test_the_contracted_route_carries_an_encoded_slash() -> None:
+    """The `:path` routes answer an encoded slash; a plain segment would 404 it."""
     app, _ = _producer()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://catalog-api") as client:
-        assert (await client.get("/api/node/Funk%20%2F%20Soul", params={"type": "genre"})).status_code == 404
-        assert (await client.get("/api/lookup/catalog_number/ABC%20123%2F45")).status_code == 404
+        assert (await client.get("/api/node/Funk%20%2F%20Soul", params={"type": "genre"})).status_code == 200
+        assert (await client.get("/api/lookup/catalog_number/ABC%20123%2F45")).status_code == 200

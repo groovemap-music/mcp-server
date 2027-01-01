@@ -111,13 +111,14 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   producer as the same "no release found" 404, and its text comes back in the error
   (`API returned HTTP 404: No release found ...`).
 - A genre name, style name, or lookup `value` that contains `/` (for example the genre
-  `Funk / Soul`, or the catalogue number `ABC 123/45`) is refused before any request, with an
-  `Unsupported ...` error that says the value cannot be looked up yet. The promoted contract
-  declares `/api/node/{node_id}` and `/api/lookup/{provider}/{value}` as single path segments,
-  and the server decodes `%2F` back to `/` before routing, so the request would get a 404 that
-  reads exactly like a real miss. The refusal stays until the producer carries these values
-  where a slash survives and that route is promoted here. `get_trends` and `find_path` send
-  names as query parameters and are not affected.
+  `Funk / Soul`, `AC/DC`, or the catalogue number `ABC 123/45`) is sent whole, with the slash
+  percent-encoded as `%2F`. The promoted contract declares `/api/node/{node_id:path}` and
+  `/api/lookup/{provider}/{value:path}`, so the route receives the full value. An empty or
+  blank value, or one with a `.` or `..` step in it (split on `/` and `\`), is refused before
+  any request with an `Invalid ...` error, because it would drop or climb a route segment.
+  `get_trends` and `find_path` send names as query parameters and carry slashes too.
+  This needs a Catalog API whose node and lookup routes are `:path` routes (v0.19.0 or later). Against an
+  older one, such a value gets a 404 that reads as "not found", where it used to be refused.
 - `record_recommendation_outcome`'s `outcome` is matched case-insensitively against `opened`,
   `saved`, `dismissed`, and `hidden`, and `set_consent`'s `purpose` is matched exactly against
   the published consent vocabulary (`product_analytics` and `model_training`). Both are checked before the
@@ -146,8 +147,8 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   counted on that text: 256 KiB (262,144 bytes) by default, set with
   `GROOVEMAP_MCP_MAX_RESULT_BYTES` (a whole number of bytes, at least 1,024). A result over it is
   not sent in part; the tool returns `{"error": "Result too large: <n> bytes of JSON, over the
-  <limit>-byte limit", "detail": ...}`; the `detail` names the tool's own arguments that shrink the answer (`limit`, `max_depth`, `types`, `media`, `country`) or says it has none. 256 KiB is roughly 65,000 tokens. A reply nested too
-  deeply to read is refused as `API returned a reply nested too deeply to read`.
+  <limit>-byte limit", "detail": ...}`; the `detail` names the tool's own arguments that shrink the answer (`limit`, `max_depth`, `types`, `media`, `country`) or says it has none. 256 KiB is roughly 65,000 tokens. A reply nested
+  more than 500 levels deep (objects and lists together, counted by this server and not by the platform's JSON reader) is refused, the same on every platform, as `API returned a reply nested too deeply to read`, with its `route`. A reply 400 deep is sent.
 - Only this adapter's own failures set `isError`. A good Catalog API reply that carries an
   `error` key of its own, even `null`, is data and is sent as a success.
 - A new `nlq_query` question needs `GROOVEMAP_CATALOG_APP_TOKEN` with the `nlq:query` scope and

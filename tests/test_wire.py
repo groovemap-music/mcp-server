@@ -89,6 +89,7 @@ class Seen:
     authorization: str | None
     body: Any
     probe: bool = False
+    raw_path: str = ""  # the path as it arrived on the wire, before decoding
 
 
 @dataclass
@@ -289,6 +290,7 @@ def _recorded(catalog: Catalog, handler: Callable[[Request], Awaitable[Response]
             request.headers.get("authorization"),
             json.loads(raw) if raw else None,
             "x-groovemap-startup-probe" in request.headers,
+            request.scope["raw_path"].decode(),
         )
         with catalog.lock:
             catalog.seen.append(seen)
@@ -764,33 +766,58 @@ async def test_an_accepted_elicitation_with_the_wrong_content_grants_nothing_and
     no_request_sent(wire.catalog)
 
 
-# --- slash: a value with "/" is refused with the reason, never a false "not found" (F1) ---
-
-
-def test_the_promoted_route_shape_cannot_carry_a_slash_in_a_segment(catalog: Catalog) -> None:
-    """Why the adapter refuses: the producer decodes %2F before routing, so the route never matches.
-
-    This is the stand-in, built from the promoted contract, answering the request the old adapter
-    sent for "Funk / Soul": the producer's 404 for an unknown path, which reads as "not found".
-    When a promotion moves the route to `{node_id:path}`, this fails and the refusal can go.
-    """
-    response = httpx.get(f"{catalog.base_url}/api/node/Funk%20%2F%20Soul", params={"type": "genre"})
-
-    assert (response.status_code, response.json()) == (404, {"detail": "Not Found"})
-    assert catalog.requests() == []
+# --- slash: a value with "/" reaches the route whole, encoded; dot segments stay refused ---
 
 
 @pytest.mark.asyncio
-async def test_a_slash_value_is_refused_with_the_reason_not_reported_missing(wire: Wire) -> None:
+@pytest.mark.parametrize(
+    ("tool", "arguments", "value", "path"),
+    [
+        ("get_genre_details", {"genre_name": "Funk / Soul"}, "Funk / Soul", "/api/node/Funk%20%2F%20Soul"),
+        ("get_style_details", {"style_name": "AC/DC"}, "AC/DC", "/api/node/AC%2FDC"),
+        (
+            "lookup_release",
+            {"provider": "catalog_number", "value": "ABC 123/45"},
+            "ABC 123/45",
+            "/api/lookup/catalog_number/ABC%20123%2F45",
+        ),
+    ],
+)
+async def test_a_value_with_a_slash_arrives_whole_and_encoded(wire: Wire, tool: str, arguments: dict[str, str], value: str, path: str) -> None:
     async with wire.connect() as client:
-        genre = await client.call_tool("get_genre_details", {"genre_name": "Funk / Soul"})
-        lookup = await client.call_tool("lookup_release", {"provider": "catalog_number", "value": "SRCS 9198/9"})
+        result = await client.call_tool(tool, arguments)
+
+    assert result.is_error is False
+    assert value in json.dumps(payload(result))
+    (seen,) = wire.catalog.requests()
+    assert seen.raw_path.split("?")[0] == path
+
+
+@pytest.mark.asyncio
+async def test_the_published_tool_list_says_a_slash_is_accepted_and_never_that_it_is_refused(wire: Wire) -> None:
+    async with wire.connect() as client:
+        tools = (await client.list_tools()).tools
+
+    published = {tool.name: json.dumps([tool.description, tool.input_schema]) for tool in tools}
+    for name, text in published.items():
+        assert "cannot be sent" not in text, name
+        assert "cannot be looked up" not in text, name
+    for name, example in {"get_genre_details": "Funk / Soul", "get_style_details": "slash included", "lookup_release": "ABC 123/45"}.items():
+        assert "slash included" in published[name]
+        assert example in published[name]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["..", "a/../b", "a/./b", "a\\..\\b"])
+async def test_a_dot_segment_is_still_refused_and_nothing_is_sent(wire: Wire, value: str) -> None:
+    async with wire.connect() as client:
+        genre = await client.call_tool("get_genre_details", {"genre_name": value})
+        lookup = await client.call_tool("lookup_release", {"provider": "catalog_number", "value": value})
 
     assert genre.is_error is True
-    assert payload(genre)["error"] == "Unsupported genre_name: a value containing '/' cannot be looked up yet (got 'Funk / Soul')"
-    assert "This is not a 'not found' answer" in payload(genre)["detail"]
+    assert payload(genre)["error"].startswith("Invalid genre_name: ")
     assert lookup.is_error is True
-    assert payload(lookup)["error"].startswith("Unsupported value: a value containing '/'")
+    assert payload(lookup)["error"].startswith("Invalid value: ")
     no_request_sent(wire.catalog)
 
 
