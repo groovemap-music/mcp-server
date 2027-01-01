@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -655,3 +656,85 @@ async def test_a_client_that_cannot_ask_gets_no_grant(wire: Wire) -> None:
     assert result.is_error is True
     assert payload(result)["error"] == "consent not granted: this client cannot ask the collector to confirm it"
     no_request_sent(wire.catalog)
+
+
+# ---------------------------------------------------------------------------
+# API_BASE_URL: checked once at startup; credentials and search text stay out of the log
+# ---------------------------------------------------------------------------
+
+PASSWORD = "hunter2-" + secrets.token_hex(4)
+SEARCH_TEXT = "zanzibar-secret-query"
+LOG_LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[[a-z]+ *\] \S")
+
+
+async def _run_stdio(catalog: Catalog, errlog: Path, *, calls: bool = True, **environment: str) -> list[CallToolResult]:
+    """Start the server over stdio with the given environment, run a search and an unknown tool, return both results."""
+    parameters = StdioServerParameters(
+        command=sys.executable, args=["-c", SERVER_CODE], env={**_server_environment(catalog), **environment}, cwd=str(ROOT)
+    )
+    with errlog.open("a", encoding="utf-8") as sink:
+        async with Client(stdio_client(parameters, errlog=sink)) as client:
+            results = [await client.call_tool("search", {"query": SEARCH_TEXT})]
+            with contextlib.suppress(Exception):
+                results.append(await client.call_tool("nosuch", {}))
+            return results
+
+
+@pytest.mark.asyncio
+async def test_userinfo_and_search_text_stay_out_of_the_log_and_every_line_has_one_format(catalog: Catalog, tmp_path: Path) -> None:
+    host = catalog.base_url.removeprefix("http://")
+    errlog = tmp_path / "stderr.log"
+
+    (result, *_) = await _run_stdio(catalog, errlog, API_BASE_URL=f"http://svc:{PASSWORD}@{host}", GROOVEMAP_CATALOG_APP_TOKEN="")
+
+    assert result.is_error is False
+    (seen,) = catalog.requests()
+    assert seen.authorization is not None  # userinfo still reaches the producer
+    lines = errlog.read_text(encoding="utf-8").splitlines()
+    assert lines, "expected the server to log something"
+    for secret in (PASSWORD, SEARCH_TEXT):
+        assert not any(secret in line for line in lines)
+    assert [line for line in lines if not LOG_LINE.match(line)] == []  # one record per line, one format
+    assert any("Tool 'nosuch' failed" in line for line in lines)  # an SDK record, in the server's format
+    assert not any("HTTP Request" in line or "httpx" in line for line in lines)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["/", "//"])
+async def test_a_trailing_slash_in_the_base_url_still_reaches_the_route(catalog: Catalog, tmp_path: Path, suffix: str) -> None:
+    (result, *_) = await _run_stdio(catalog, tmp_path / "stderr.log", API_BASE_URL=catalog.base_url + suffix)
+
+    assert result.is_error is False
+    (seen,) = catalog.requests()
+    assert seen.path == "/api/search"
+
+
+def _start_and_wait(catalog: Catalog, **environment: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, **_server_environment(catalog), **environment}
+    return subprocess.run(  # noqa: S603 -- this interpreter, fixed arguments
+        [sys.executable, "-c", SERVER_CODE], cwd=ROOT, env=env, input="", capture_output=True, text=True, timeout=60, check=False
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["127.0.0.1:8004", "ftp://host", "http://", "http://host/#frag", "http://host:notaport", "http://host/?api_key=QUERYSECRET", "http://h/p?x=1"],
+)
+def test_an_unusable_base_url_stops_the_server_at_startup_without_printing_it(catalog: Catalog, value: str) -> None:
+    done = _start_and_wait(catalog, API_BASE_URL=value)
+
+    assert done.returncode != 0
+    assert "API_BASE_URL" in done.stderr
+    assert "QUERYSECRET" not in done.stderr + done.stdout
+    assert catalog.seen == []
+
+
+def test_userinfo_beside_an_app_token_stops_the_server_at_startup(catalog: Catalog) -> None:
+    host = catalog.base_url.removeprefix("http://")
+
+    done = _start_and_wait(catalog, API_BASE_URL=f"http://svc:{PASSWORD}@{host}")  # the environment helper sets the app token
+
+    assert done.returncode != 0
+    assert "GROOVEMAP_CATALOG_APP_TOKEN" in done.stderr
+    assert PASSWORD not in done.stderr + done.stdout
+    assert catalog.seen == []

@@ -4,7 +4,7 @@ The server has two application settings:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `API_BASE_URL` | `http://localhost:8004` | Base URL for the GrooveMap Catalog API |
+| `API_BASE_URL` | `http://localhost:8004` | Base URL for the GrooveMap Catalog API. Checked once at startup: it must start with `http://` or `https://` and name a host, and the server exits with a message naming the problem (never the value) if it carries a `?query` or `#fragment`, or carries `user:password@` while `GROOVEMAP_CATALOG_APP_TOKEN` is set (the delegated tools need an address without userinfo). Trailing slashes are removed. A path is kept as a prefix in front of each route. |
 | `GROOVEMAP_CATALOG_APP_TOKEN` | unset | Delegated Catalog API app token for the three delegated tools |
 
 Streamable HTTP adds four listener settings, described under
@@ -262,7 +262,7 @@ it, so that is where the sampler is started, in both `stdio` and Streamable HTTP
 | --- | --- | --- |
 | `tools/call {tool}` | `SERVER` | MCP SDK attributes, including the method, protocol version, and tool name |
 | `mcp.tool {tool}` | `INTERNAL` | `tool`, `outcome` (`success` or `error`), plus `error.type` with status `ERROR` when the handler raises |
-| the Catalog API request | `CLIENT` | from `instrument_httpx`, route-templated by the instrumentation |
+| the Catalog API request | `CLIENT` | from `instrument_httpx`. The span's name is route-templated, but its URL attributes carry the full request URL: search text, barcodes and questions. Userinfo is redacted by the instrumentation |
 
 The MCP SDK's middleware extracts any trace context carried in MCP request metadata and opens
 the server span. With no incoming context, as in an ordinary stdio session, that SDK span is
