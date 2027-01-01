@@ -12,7 +12,14 @@ import structlog
 from common import instrument_httpx, setup_telemetry, shutdown_telemetry, start_event_loop_monitor
 
 from mcp_server import __version__
-from mcp_server.catalog_api import AppContext, probe_catalog_api, redact_url
+from mcp_server.catalog_api import (
+    AppContext,
+    BaseUrlError,
+    normalize_base_url,
+    probe_catalog_api,
+    redact_url,
+)
+from mcp_server.log_format import configure_logging, quiet_http_client_logs
 from mcp_server.registration import GrooveMapServer, register_tools, withdraw_delegated_tools
 from mcp_server.telemetry_exit import flush_telemetry_on_exit, shutdown_timeout_from_env
 from mcp_server.transport import HttpSettingsError, http_settings_from_env, register_health_route, run_transport, select_transport
@@ -57,10 +64,11 @@ async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
     Without it the delegated tools are withdrawn before the server answers any request, so
     the server advertises only the catalog tools it can actually run. Its presence is
     logged; its value never is. The base URL is logged with any credentials it carries
-    (userinfo, a token query parameter) masked.
+    (userinfo) masked. A value that cannot be used (no scheme, a query, userinfo beside an app token) stops startup.
     """
-    base_url = getenv("API_BASE_URL", "http://localhost:8004")
     app_token = getenv("GROOVEMAP_CATALOG_APP_TOKEN") or None
+    base_url = normalize_base_url(getenv("API_BASE_URL", "http://localhost:8004"), delegated=app_token is not None)
+    quiet_http_client_logs()
     if app_token is None:
         withdraw_delegated_tools(server)
     async with httpx.AsyncClient(timeout=30.0) as client:
@@ -126,7 +134,12 @@ def main() -> None:
             settings = http_settings_from_env(environ)
         except HttpSettingsError as error:
             sys.exit(f"groovemap-mcp: {error}")
+    try:
+        normalize_base_url(environ.get("API_BASE_URL", "http://localhost:8004"), delegated=bool(environ.get("GROOVEMAP_CATALOG_APP_TOKEN")))
+    except BaseUrlError as error:
+        sys.exit(f"groovemap-mcp: {error}")
     shutdown_timeout_s = shutdown_timeout_from_env(environ)
+    configure_logging()
     setup_telemetry("mcp-server")
     try:
         run_transport(mcp, transport, settings)

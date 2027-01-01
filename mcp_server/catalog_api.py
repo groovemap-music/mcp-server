@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from typing import Any, overload
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -76,6 +77,47 @@ def redact_url(url: str) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
+class BaseUrlError(ValueError):
+    """`API_BASE_URL` cannot be used as the Catalog API address; the message names the problem."""
+
+
+def normalize_base_url(raw: str, *, delegated: bool = False) -> str:
+    """Check `API_BASE_URL` once and return the address every route is joined to.
+
+    The result is scheme, optional `user:password@`, host, port and any path prefix (a reverse
+    proxy mount), with trailing slashes removed so `base_url + route` is a single-slash join.
+    A value is refused, with a message that names the problem and never prints the value, when it
+    has no `http://` or `https://` scheme or no host, carries a `?query` or `#fragment` (neither
+    can be joined to a route, and a credential in a query would reach every request URL and
+    trace), or, when `delegated` (an app token is configured), carries `user:password@`: the HTTP
+    client turns userinfo into a Basic header that replaces the token's Bearer header.
+    """
+    value = raw.strip()
+    try:
+        parts = urlsplit(value)
+        parts.port  # noqa: B018 -- raises ValueError for a port that is not a number
+    except ValueError:
+        msg = "API_BASE_URL is not a valid URL; use http://host:port or https://host:port"
+        raise BaseUrlError(msg) from None
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        msg = "API_BASE_URL must start with http:// or https:// and name a host, for example http://localhost:8004"
+        raise BaseUrlError(msg)
+    if parts.query or parts.fragment:
+        msg = (
+            "API_BASE_URL must not contain a ?query or #fragment: neither can be joined to a route, and a credential in a query "
+            "would be sent in clear in every request URL. Put credentials in user:password@ or in a gateway header instead"
+        )
+        raise BaseUrlError(msg)
+    if delegated and (parts.username is not None or parts.password is not None):
+        msg = (
+            "API_BASE_URL carries user:password@ while GROOVEMAP_CATALOG_APP_TOKEN is set: the HTTP client would send the URL's "
+            "Basic credentials in place of the app token's Bearer header, so the delegated tools would fail. "
+            "Use an address without userinfo, or unset the app token"
+        )
+        raise BaseUrlError(msg)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+
+
 def _mask_base_url(text: str, app: AppContext) -> str:
     """Return `text` with every occurrence of the configured base URL replaced by a placeholder."""
     return text.replace(app.base_url, BASE_URL_PLACEHOLDER) if app.base_url else text
@@ -86,8 +128,8 @@ class AppContext:
     """Lifespan state shared by registered tools."""
 
     client: httpx.AsyncClient
-    base_url: str  # nosemgrep: path-traversal — configured by the operator, not a tool argument
-    app_token: str | None = None  # nosemgrep: hardcoded-credential — read from the environment at lifespan start
+    base_url: str = dc_field(repr=False)  # nosemgrep: path-traversal — configured by the operator, not a tool argument
+    app_token: str | None = dc_field(default=None, repr=False)  # nosemgrep: hardcoded-credential — read from the environment at lifespan start
 
 
 def app_context(ctx: Context[AppContext, Any]) -> AppContext:
@@ -195,7 +237,7 @@ def _reason_text(value: object) -> str | None:
     return None
 
 
-def _producer_reason(body: bytes) -> str | None:
+def _producer_reason(body: bytes, app: AppContext | None = None) -> str | None:
     """Return the producer's own `error` (else `detail`) text from a failed reply, length-capped."""
     try:
         data = json.loads(body)
@@ -205,7 +247,8 @@ def _producer_reason(body: bytes) -> str | None:
         return None
     for key in ("error", "detail"):
         if reason := _reason_text(data.get(key)):
-            return _cap(reason, MAX_REASON_CHARS)
+            # Masked before it is cut, so a credential straddling the limit cannot survive as a fragment.
+            return _cap(_mask_base_url(reason, app) if app else reason, MAX_REASON_CHARS)
     return None
 
 
@@ -221,7 +264,7 @@ async def _status_error(app: AppContext, response: httpx.Response, route: str) -
     reason = None
     if 400 <= status < 500:
         try:
-            reason = _producer_reason(await _read_bounded(response, MAX_ERROR_BODY_BYTES))
+            reason = _producer_reason(await _read_bounded(response, MAX_ERROR_BODY_BYTES), app)
         except httpx.HTTPError, ResponseTooLargeError:
             reason = None
     logger.error("API HTTP error", route=route, status=status, reason=reason)
@@ -371,6 +414,9 @@ async def _send(app: AppContext, method: str, path: str, *, null_ok: bool, anony
         return {"error": f"API request failed: {message}", "route": path}
 
 
+# The route the startup probe asks for.
+PROBE_ROUTE = "/api/graph/stats"
+
 # How long the startup probe waits for the Catalog API before it reports that nothing answered.
 PROBE_TIMEOUT_SECONDS = 5.0
 
@@ -384,13 +430,21 @@ async def probe_catalog_api(app: AppContext) -> bool:
     This is the same request `get_graph_stats` makes, so a pass means the first tool call will
     work too. It never raises and never stops the server: a Catalog API that is still starting
     can come up later, and the tools report each failure when called. What it adds is the
-    warning an operator needs, at startup, when `API_BASE_URL` points at nothing.
+    warning an operator needs, at startup, when `API_BASE_URL` points at nothing, or at a server
+    that answers 404 because the path in it is wrong.
     """
-    reply = await _call(app, "GET", "/api/graph/stats", timeout=PROBE_TIMEOUT_SECONDS, headers={PROBE_HEADER: "1"})
+    reply = await _call(app, "GET", PROBE_ROUTE, timeout=PROBE_TIMEOUT_SECONDS, headers={PROBE_HEADER: "1"})
     error = reply.get("error")
     if error is None:
         logger.info("✅ Catalog API answered", api_base_url=redact_url(app.base_url))
         return True
+    if reply.get("status") == 404:
+        logger.warning(
+            "⚠️ A server answered 404 at the Catalog API address; check the path in API_BASE_URL, which must end where /api begins",
+            api_base_url=redact_url(app.base_url),
+            route=PROBE_ROUTE,
+        )
+        return False
     logger.warning(
         "⚠️ Catalog API did not answer; tools will fail until it does. Set API_BASE_URL to a running Catalog API",
         api_base_url=redact_url(app.base_url),
