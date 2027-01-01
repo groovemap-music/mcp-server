@@ -2,7 +2,7 @@
 
 `mcp-server` presents the GrooveMap music catalog as
 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools, so an AI assistant
-or other MCP client can search and read the catalog. All thirteen catalog tools only read.
+or other MCP client can search and read the catalog. All thirteen catalog tools only read the catalog; a new `nlq_query` question also spends an allowance (see the tool table).
 A deployment that configures delegation adds three tools that act for the collector, and two
 of them write: they record recommendation outcomes and grant or revoke consent. Each tool's
 MCP annotations say whether it reads or writes. It translates MCP tool calls into HTTP
@@ -46,12 +46,12 @@ Thirteen tools read the catalog:
 | `get_graph_stats` | Read graph-wide entity counts |
 | `get_collaborators` | Read an artist collaboration network |
 | `get_genre_tree` | Read the genre/style hierarchy |
-| `nlq_query` | Ask a natural-language graph question |
+| `nlq_query` | Ask a natural-language graph question. Without `GROOVEMAP_CATALOG_APP_TOKEN` (with the `nlq:query` scope) only questions already in the public cache are answered; a new question needs the token and spends its owner's daily allowance, so the tool is not marked read-only |
 | `lookup_release` | Resolve a barcode, catalogue number, or matrix inscription to a release |
 
 Three more tools act for the collector (the person whose account is in use) rather than
 reading the catalog. They are offered only when the deployment configures a delegated app
-token; without one the server lists only the thirteen catalog tools:
+token and sets `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on`; otherwise the server lists only the thirteen catalog tools:
 
 | Delegated tool | Purpose |
 | --- | --- |
@@ -141,15 +141,20 @@ machine-specific paths. See [configuration](docs/configuration.md) and
 [transport and security boundaries](docs/security.md) before exposing the server beyond a
 local process boundary.
 
-The authentication boundary is mostly outside this adapter. The catalog tools send no
-Catalog API credential and this repository configures no hosted ingress protection, so keep
-both hops within a trusted boundary unless `deployment` supplies those controls.
+The authentication boundary is mostly outside this adapter. The catalog tools other than
+`nlq_query` send no Catalog API credential and this repository configures no hosted ingress
+protection, so keep both hops within a trusted boundary unless `deployment` supplies those
+controls.
 
-The three delegated tools are the exception. They present a `catalog-api` app token read
-once at startup from `GROOVEMAP_CATALOG_APP_TOKEN`, minted by the collector they act for
-with the scopes `activity:write`, `consent:read`, and `consent:write`. Delegation is opt-in:
-with the variable unset the server does not offer those three tools and everything else is
-unaffected. `set_consent` asks the collector, through the MCP client, to confirm every grant
+Two things carry a `catalog-api` app token, read once at startup from
+`GROOVEMAP_CATALOG_APP_TOKEN`. `nlq_query` sends it on `/api/nlq/query` (scope `nlq:query`):
+without a token only publicly cached questions are answered. The three delegated tools send
+it on their routes, and the collector they act for mints it with the scopes `activity:write`,
+`consent:read`, and `consent:write`. The token alone signs `nlq_query` only. The three delegated
+tools (`get_consent` reads the token owner's private data, so it is included) are offered only
+when you also set `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on`; the server refuses to start with that setting and no
+token, or with a value other than on/off. With a token and the setting unset the server logs one
+line naming the withheld tools and this setting. Everything else is unaffected. `set_consent` asks the collector, through the MCP client, to confirm every grant
 before sending it. The producer must accept scoped app tokens on the activity and consent
 routes, which `catalog-api` does from `v0.2.0`; configure the token only against such a
 producer. Erasure and export are session-only rights and are exposed as no tool

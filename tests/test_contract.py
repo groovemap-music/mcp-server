@@ -63,7 +63,7 @@ def test_public_mcp_tool_surface_is_stable() -> None:
 
 def test_lifespan_context_carries_only_an_environment_sourced_delegated_token() -> None:
     """The adapter's one credential is an optional app token, and only startup can set it."""
-    assert [field.name for field in fields(AppContext)] == ["client", "base_url", "app_token"]
+    assert [field.name for field in fields(AppContext)] == ["client", "base_url", "app_token", "delegated_tools"]
 
     lifespan = (ROOT / "mcp_server/server.py").read_text(encoding="utf-8")
     assert 'getenv("GROOVEMAP_CATALOG_APP_TOKEN")' in lifespan
@@ -99,8 +99,8 @@ def test_documented_catalog_boundary_matches_promoted_contract() -> None:
     security = " ".join((ROOT / "docs/security.md").read_text(encoding="utf-8").split())
 
     boundary = (
-        "The catalog routes are public, no-token Catalog API routes; the three delegated "
-        "tools carry a scoped app token supplied by configuration; erasure and export are "
+        "The catalog routes are public, no-token Catalog API routes, except that `nlq_query` and the "
+        "three delegated tools carry a scoped app token supplied by configuration; erasure and export are "
         "never exposed as tools."
     )
     assert boundary in architecture

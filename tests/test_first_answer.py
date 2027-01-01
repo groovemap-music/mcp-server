@@ -85,7 +85,8 @@ def test_the_smoke_test_fails_plainly_when_nothing_answers() -> None:
 @pytest.mark.integration
 async def test_startup_warns_when_the_catalog_api_does_not_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("API_BASE_URL", _dead_url())
-    monkeypatch.setenv("GROOVEMAP_CATALOG_APP_TOKEN", "delegated")  # keeps the shared server's delegated tools registered
+    monkeypatch.setenv("GROOVEMAP_CATALOG_APP_TOKEN", "delegated")
+    monkeypatch.setenv("GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS", "on")  # keeps the shared server's delegated tools registered
     with capture_logs() as logs:
         async with app_lifespan(mcp):
             await _until(lambda: any(entry["log_level"] == "warning" for entry in logs))
@@ -100,7 +101,8 @@ async def test_startup_warns_when_the_catalog_api_does_not_answer(monkeypatch: p
 @pytest.mark.integration
 async def test_startup_is_quiet_when_the_catalog_api_answers(monkeypatch: pytest.MonkeyPatch, catalog: Catalog) -> None:  # noqa: F811
     monkeypatch.setenv("API_BASE_URL", catalog.base_url)
-    monkeypatch.setenv("GROOVEMAP_CATALOG_APP_TOKEN", "delegated")  # keeps the shared server's delegated tools registered
+    monkeypatch.setenv("GROOVEMAP_CATALOG_APP_TOKEN", "delegated")
+    monkeypatch.setenv("GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS", "on")  # keeps the shared server's delegated tools registered
     with capture_logs() as logs:
         async with app_lifespan(mcp):
             await _until(lambda: any("answered" in entry["event"] for entry in logs))

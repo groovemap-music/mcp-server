@@ -130,6 +130,7 @@ class AppContext:
     client: httpx.AsyncClient
     base_url: str = dc_field(repr=False)  # nosemgrep: path-traversal — configured by the operator, not a tool argument
     app_token: str | None = dc_field(default=None, repr=False)  # nosemgrep: hardcoded-credential — read from the environment at lifespan start
+    delegated_tools: bool = True  # False: the token signs NLQ questions only, and the three delegated tools are not offered
 
 
 def app_context(ctx: Context[AppContext, Any]) -> AppContext:
@@ -144,8 +145,16 @@ def delegation_error(app: AppContext) -> dict[str, Any] | None:
     route would only reject, and it names the setting rather than any value it might hold.
     A fresh mapping per call, so a caller that mutates the result cannot change the next one.
     """
-    if app.app_token:
+    if app.app_token and app.delegated_tools:
         return None
+    if app.app_token:
+        return {
+            "error": DELEGATION_NOT_CONFIGURED,
+            "detail": (
+                "This tool acts for a collector and this server's app token signs natural-language questions only. "
+                "Set GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on in the server's environment and restart the server to use it."
+            ),
+        }
     return {
         "error": DELEGATION_NOT_CONFIGURED,
         "detail": (
@@ -153,6 +162,35 @@ def delegation_error(app: AppContext) -> dict[str, Any] | None:
             "Set GROOVEMAP_CATALOG_APP_TOKEN in the server's environment and restart the server."
         ),
     }
+
+
+DELEGATED_TOOLS_SETTING = "GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS"
+_SWITCH_ON = frozenset({"1", "true", "yes", "on"})
+_SWITCH_OFF = frozenset({"", "0", "false", "no", "off"})
+
+
+class SettingError(Exception):
+    """An operator setting that cannot be used; the message names the setting, never a value."""
+
+
+def delegated_tools_choice(raw: str | None, *, token_configured: bool) -> bool:
+    """Read GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS: off unless the operator turns the three delegated tools on.
+
+    The app token alone signs `nlq_query` only. The consent and outcome tools, which read and
+    write the token owner's private data, need this explicit choice as well. An unknown value is
+    refused rather than guessed, and so is `on` without a token, which could offer tools that
+    can only refuse. The value is not echoed.
+    """
+    value = (raw or "").strip().lower()
+    if value in _SWITCH_OFF:
+        return False
+    if value not in _SWITCH_ON:
+        msg = f"{DELEGATED_TOOLS_SETTING} must be one of on, off, true, false, 1 or 0 (or unset)"
+        raise SettingError(msg)
+    if not token_configured:
+        msg = f"{DELEGATED_TOOLS_SETTING} is on but GROOVEMAP_CATALOG_APP_TOKEN is not set: the delegated tools need the token"
+        raise SettingError(msg)
+    return True
 
 
 def _auth(app: AppContext, path: str, *, anonymous: bool = False) -> dict[str, Any]:

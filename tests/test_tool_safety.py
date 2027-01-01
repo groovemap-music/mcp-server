@@ -88,7 +88,7 @@ class TestAnnotations:
     async def test_every_catalog_tool_and_get_consent_is_marked_read_only(self) -> None:
         tools = {tool.name: tool for tool in await mcp.list_tools()}
 
-        for name in [*CATALOG_TOOLS, "get_consent"]:
+        for name in [*(CATALOG_TOOLS - {"nlq_query"}), "get_consent"]:
             annotations = tools[name].annotations
             assert annotations is not None, name
             assert annotations.read_only_hint is True, name
@@ -117,8 +117,11 @@ class TestAnnotations:
         async with Client(_server(_CatalogApi())) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
-        assert {name for name, tool in tools.items() if tool.annotations and tool.annotations.read_only_hint} == CATALOG_TOOLS | {"get_consent"}
+        assert {name for name, tool in tools.items() if tool.annotations and tool.annotations.read_only_hint} == (CATALOG_TOOLS - {"nlq_query"}) | {
+            "get_consent"
+        }
         assert {name for name, tool in tools.items() if tool.annotations and tool.annotations.read_only_hint is False} == {
+            "nlq_query",
             "record_recommendation_outcome",
             "set_consent",
         }
@@ -141,6 +144,7 @@ class TestDelegatedToolsNeedAToken:
     @pytest.mark.asyncio
     async def test_with_a_token_all_sixteen_tools_are_offered(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("GROOVEMAP_CATALOG_APP_TOKEN", "app-token-value")
+        monkeypatch.setenv("GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS", "on")
         server = GrooveMapServer("token", lifespan=app_lifespan)
         register_tools(server)
 
@@ -161,7 +165,7 @@ class TestDelegatedToolsNeedAToken:
             tools = (await client.list_tools()).tools
 
         assert {tool.name for tool in tools} == CATALOG_TOOLS
-        assert all(tool.annotations is not None and tool.annotations.read_only_hint is True for tool in tools)
+        assert all(tool.annotations is not None and tool.annotations.read_only_hint is (tool.name != "nlq_query") for tool in tools)
 
     def test_withdrawing_twice_is_harmless(self) -> None:
         from mcp_server.registration import withdraw_delegated_tools

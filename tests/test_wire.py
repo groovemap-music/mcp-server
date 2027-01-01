@@ -331,23 +331,24 @@ def catalog(catalog_server: Catalog) -> Catalog:
 # The adapter, as a client launches it
 # ---------------------------------------------------------------------------
 
+ENABLE_DELEGATED = "GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS"
 SERVER_CODE = "from mcp_server.server import main; main()"
 
 
 def _server_environment(catalog: Catalog, **extra: str) -> dict[str, str]:
-    return {"API_BASE_URL": catalog.base_url, "GROOVEMAP_CATALOG_APP_TOKEN": APP_TOKEN, "OTEL_SDK_DISABLED": "true", **extra}
+    return {"API_BASE_URL": catalog.base_url, "GROOVEMAP_CATALOG_APP_TOKEN": APP_TOKEN, ENABLE_DELEGATED: "on", "OTEL_SDK_DISABLED": "true", **extra}
 
 
-@pytest.fixture(scope="module")
-def http_listener(catalog_server: Catalog, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+@contextlib.contextmanager
+def _listener(catalog_server: Catalog, log_dir: Path, **extra: str) -> Iterator[str]:
     """Run `groovemap-mcp --transport streamable-http` on loopback, behind the bearer token."""
     port = _free_port()
     inherited = {name: value for name, value in os.environ.items() if not name.startswith(("OTEL_", "MCP_", "GROOVEMAP_", "API_"))}
     environment = {
         **inherited,
-        **_server_environment(catalog_server, MCP_HOST="127.0.0.1", MCP_PORT=str(port), MCP_HTTP_TOKEN=BEARER_TOKEN),
+        **_server_environment(catalog_server, MCP_HOST="127.0.0.1", MCP_PORT=str(port), MCP_HTTP_TOKEN=BEARER_TOKEN, **extra),
     }
-    log = (tmp_path_factory.mktemp("http-listener") / "server.log").open("w", encoding="utf-8")
+    log = (log_dir / "server.log").open("w", encoding="utf-8")
     process = subprocess.Popen(  # noqa: S603 -- this interpreter, fixed arguments
         [sys.executable, "-c", SERVER_CODE, "--transport", "streamable-http"], cwd=ROOT, env=environment, stdout=log, stderr=log
     )
@@ -364,6 +365,12 @@ def http_listener(catalog_server: Catalog, tmp_path_factory: pytest.TempPathFact
         log.close()
 
 
+@pytest.fixture(scope="module")
+def http_listener(catalog_server: Catalog, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    with _listener(catalog_server, tmp_path_factory.mktemp("http-listener")) as url:
+        yield url
+
+
 @dataclass
 class Wire:
     """Open MCP sessions to the adapter over one transport."""
@@ -372,6 +379,7 @@ class Wire:
     catalog: Catalog
     http_url: str | None
     errlog: Path
+    extra: dict[str, str] = field(default_factory=dict)
 
     @contextlib.asynccontextmanager
     async def connect(self, *, elicit: bool | None = None, mode: str = "auto") -> AsyncIterator[Client]:
@@ -385,7 +393,9 @@ class Wire:
                 return ElicitResult(action="decline")
 
         if self.transport == "stdio":
-            parameters = StdioServerParameters(command=sys.executable, args=["-c", SERVER_CODE], env=_server_environment(self.catalog), cwd=str(ROOT))
+            parameters = StdioServerParameters(
+                command=sys.executable, args=["-c", SERVER_CODE], env=_server_environment(self.catalog, **self.extra), cwd=str(ROOT)
+            )
             with self.errlog.open("a", encoding="utf-8") as errlog:
                 async with Client(stdio_client(parameters, errlog=errlog), elicitation_callback=callback, mode=mode) as client:
                     yield client
@@ -436,6 +446,94 @@ async def test_tools_are_listed_with_their_read_and_write_hints(wire: Wire) -> N
     assert tools["set_consent"].annotations.destructive_hint is True
     assert tools["record_recommendation_outcome"].annotations is not None
     assert tools["record_recommendation_outcome"].annotations.read_only_hint is False
+
+
+@pytest.mark.asyncio
+async def test_nlq_query_is_not_marked_read_only_because_a_new_question_spends_an_allowance(wire: Wire) -> None:
+    async with wire.connect() as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+
+    annotations = tools["nlq_query"].annotations
+    assert annotations is not None
+    assert annotations.read_only_hint is False
+    assert annotations.destructive_hint is False
+    assert annotations.idempotent_hint is False
+    assert annotations.open_world_hint is False
+
+
+CATALOG_NAMES = 13
+DELEGATED_NAMES = {"get_consent", "set_consent", "record_recommendation_outcome"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", TRANSPORTS)
+@pytest.mark.parametrize(
+    ("token", "setting", "offered"),
+    [
+        (True, None, False),
+        (True, "off", False),
+        (True, "on", True),
+        (False, None, False),
+        (False, "off", False),
+    ],
+)
+async def test_the_token_signs_nlq_and_the_delegated_tools_need_their_own_choice(
+    catalog: Catalog, tmp_path: Path, transport: str, token: bool, setting: str | None, offered: bool
+) -> None:
+    """Token alone: NLQ is signed and the consent and outcome tools are neither listed nor callable. `on` adds them."""
+    extra = {"GROOVEMAP_CATALOG_APP_TOKEN": APP_TOKEN if token else "", ENABLE_DELEGATED: setting or ""}
+    with contextlib.ExitStack() as stack:
+        http_url = stack.enter_context(_listener(catalog, tmp_path, **extra)) if transport == "streamable-http" else None
+        wire = Wire(transport=transport, catalog=catalog, http_url=http_url, errlog=tmp_path / "stdio.log", extra=extra)
+        async with wire.connect() as client:
+            names = {tool.name for tool in (await client.list_tools()).tools}
+            answer = await client.call_tool("nlq_query", {"query": "Who played with Coltrane?"})
+            consent = await client.call_tool("get_consent", {})
+            grant = await client.call_tool("set_consent", {"purpose": "model_training", "granted": False})
+
+    assert len(names) == CATALOG_NAMES + (3 if offered else 0)
+    assert names >= DELEGATED_NAMES if offered else names.isdisjoint(DELEGATED_NAMES)
+    assert answer.is_error is False
+    (nlq,) = [seen for seen in catalog.requests() if seen.path == "/api/nlq/query"]
+    assert nlq.authorization == (f"Bearer {APP_TOKEN}" if token else None)
+    consent_requests = [seen for seen in catalog.requests() if "consent" in seen.path]
+    if offered:
+        assert consent.is_error is False
+        assert grant.is_error is False
+        assert len(consent_requests) == 2
+    else:
+        assert consent.is_error is True
+        assert grant.is_error is True
+        assert consent_requests == []
+
+
+def test_delegated_tools_on_without_a_token_stops_the_server_at_startup(catalog: Catalog) -> None:
+    done = _start_and_wait(catalog, GROOVEMAP_CATALOG_APP_TOKEN="", **{ENABLE_DELEGATED: "on"})
+
+    assert done.returncode != 0
+    assert ENABLE_DELEGATED in done.stderr
+    assert catalog.seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_token_without_the_choice_logs_one_line_naming_the_withheld_tools_and_the_setting(catalog: Catalog, tmp_path: Path) -> None:
+    errlog = tmp_path / "stderr.log"
+
+    await _run_stdio(catalog, errlog, **{ENABLE_DELEGATED: ""})
+
+    lines = [line for line in errlog.read_text(encoding="utf-8").splitlines() if "Withheld" in line]
+    assert len(lines) == 1
+    assert all(name in lines[0] for name in DELEGATED_NAMES)
+    assert f"{ENABLE_DELEGATED}=on" in lines[0]
+    assert APP_TOKEN not in lines[0]
+
+
+def test_an_unrecognised_delegated_tools_setting_stops_the_server_at_startup(catalog: Catalog) -> None:
+    done = _start_and_wait(catalog, **{ENABLE_DELEGATED: "maybe"})
+
+    assert done.returncode != 0
+    assert ENABLE_DELEGATED in done.stderr
+    assert catalog.seen == []
 
 
 @pytest.mark.asyncio
@@ -685,7 +783,9 @@ async def test_userinfo_and_search_text_stay_out_of_the_log_and_every_line_has_o
     host = catalog.base_url.removeprefix("http://")
     errlog = tmp_path / "stderr.log"
 
-    (result, *_) = await _run_stdio(catalog, errlog, API_BASE_URL=f"http://svc:{PASSWORD}@{host}", GROOVEMAP_CATALOG_APP_TOKEN="")
+    (result, *_) = await _run_stdio(
+        catalog, errlog, API_BASE_URL=f"http://svc:{PASSWORD}@{host}", GROOVEMAP_CATALOG_APP_TOKEN="", **{ENABLE_DELEGATED: ""}
+    )
 
     assert result.is_error is False
     (seen,) = catalog.requests()
