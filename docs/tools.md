@@ -146,8 +146,8 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   counted on that text: 256 KiB (262,144 bytes) by default, set with
   `GROOVEMAP_MCP_MAX_RESULT_BYTES` (a whole number of bytes, at least 1,024). A result over it is
   not sent in part; the tool returns `{"error": "Result too large: <n> bytes of JSON, over the
-  <limit>-byte limit", "detail": ...}`; the `detail` names the tool's own arguments that shrink the answer (`limit`, `max_depth`, `types`, `media`, `country`) or says it has none. 256 KiB is roughly 65,000 tokens. A reply nested too
-  deeply to read is refused as `API returned a reply nested too deeply to read`.
+  <limit>-byte limit", "detail": ...}`; the `detail` names the tool's own arguments that shrink the answer (`limit`, `max_depth`, `types`, `media`, `country`) or says it has none. 256 KiB is roughly 65,000 tokens. A reply nested
+  more than 500 levels deep (objects and lists together, counted by this server and not by the platform's JSON reader) is refused, the same on every platform, as `API returned a reply nested too deeply to read`, with its `route`. A reply 400 deep is sent.
 - Only this adapter's own failures set `isError`. A good Catalog API reply that carries an
   `error` key of its own, even `null`, is data and is sent as a success.
 - A new `nlq_query` question needs `GROOVEMAP_CATALOG_APP_TOKEN` with the `nlq:query` scope and
