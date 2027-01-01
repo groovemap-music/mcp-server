@@ -111,13 +111,14 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   producer as the same "no release found" 404, and its text comes back in the error
   (`API returned HTTP 404: No release found ...`).
 - A genre name, style name, or lookup `value` that contains `/` (for example the genre
-  `Funk / Soul`, or the catalogue number `ABC 123/45`) is refused before any request, with an
-  `Unsupported ...` error that says the value cannot be looked up yet. The promoted contract
-  declares `/api/node/{node_id}` and `/api/lookup/{provider}/{value}` as single path segments,
-  and the server decodes `%2F` back to `/` before routing, so the request would get a 404 that
-  reads exactly like a real miss. The refusal stays until the producer carries these values
-  where a slash survives and that route is promoted here. `get_trends` and `find_path` send
-  names as query parameters and are not affected.
+  `Funk / Soul`, `AC/DC`, or the catalogue number `ABC 123/45`) is sent whole, with the slash
+  percent-encoded as `%2F`. The promoted contract declares `/api/node/{node_id:path}` and
+  `/api/lookup/{provider}/{value:path}`, so the route receives the full value. An empty or
+  blank value, or one with a `.` or `..` step in it (split on `/` and `\`), is refused before
+  any request with an `Invalid ...` error, because it would drop or climb a route segment.
+  `get_trends` and `find_path` send names as query parameters and carry slashes too.
+  This needs a Catalog API whose node and lookup routes are `:path` routes (v0.19.0 or later). Against an
+  older one, such a value gets a 404 that reads as "not found", where it used to be refused.
 - `record_recommendation_outcome`'s `outcome` is matched case-insensitively against `opened`,
   `saved`, `dismissed`, and `hidden`, and `set_consent`'s `purpose` is matched exactly against
   the published consent vocabulary (`product_analytics` and `model_training`). Both are checked before the
