@@ -206,7 +206,7 @@ class TestEveryRefusalIsAnError:
             ("search", {"query": "Kraftwerk", "types": "song"}, "Invalid types: has unknown type(s) song"),
             ("search", {"query": "x" * 501}, "query is too long"),
             ("get_artist_details", {"artist_id": "abc"}, "Invalid artist_id"),
-            ("get_genre_details", {"genre_name": "Funk / Soul"}, "Unsupported genre_name"),
+            ("get_genre_details", {"genre_name": "a/../b"}, "Invalid genre_name"),
             ("find_path", {"from_name": "A", "from_type": "song", "to_name": "B", "to_type": "artist"}, "Invalid from_type"),
             ("get_consent", {}, "delegation not configured"),
             ("set_consent", {"purpose": "nope", "granted": True}, "Invalid purpose"),

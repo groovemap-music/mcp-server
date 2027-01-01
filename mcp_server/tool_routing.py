@@ -234,8 +234,10 @@ _NLQ_QUERY_CHARS = 500
 _LOOKUP_VALUE_CHARS = 200
 _UUID_CHARS = 64
 _FILTER_LIST = _ListCap(items=64, chars=100)
-# Values that, as a route segment, are empty or a dot-segment (RFC 3986 section 5.2.4).
-_NON_SEGMENTS = frozenset({"", ".", ".."})
+# Steps that, in a route value, are empty or a dot-segment (RFC 3986 section 5.2.4).
+_NON_SEGMENTS = frozenset({".", ".."})
+# Backslashes too, because some servers treat them as separators.
+_PATH_STEPS = re.compile(r"[/\\]")
 
 # `types` as published: a string whose comma-separated entries are each blank or a search type.
 _SearchTypes = Annotated[
@@ -246,40 +248,27 @@ _SearchTypes = Annotated[
 
 
 def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple[None, dict[str, Any]]:
-    """Encode a free-text value as one Catalog API route segment, or refuse it.
+    """Percent-encode a free-text value for a Catalog API `:path` route, or refuse it.
 
-    The promoted contract declares the producer's `{value}` and `{node_id}` as plain
-    segments. The server decodes `%2F` back to `/` before routing, so a value holding a slash
-    no longer fits one segment and the route answers 404 — the same reply as a real miss.
-    Until the producer carries these values where a slash survives (a `:path` segment or a
-    query parameter) and that is promoted here, such a value is refused before any request,
-    with an error that says why instead of a false "not found".
+    The promoted `/api/node/{node_id:path}` and `/api/lookup/{provider}/{value:path}` carry the
+    whole value, slash included, whether it arrives as `/` or `%2F`. Every reserved character,
+    the slash too, is sent encoded, so `Funk / Soul`, `AC/DC` and `ABC 123/45` arrive whole.
 
-    An empty or blank value, `.` or `..` names nothing the catalog holds, and as a segment it
-    changes the route itself: an empty segment leaves `/api/node/`, and URL dot-segment
-    normalization (in the client, a proxy, or the server once `%2E` is decoded) drops `.` or
-    climbs one segment for `..`, sending the request to a different route. Such a value is
-    refused before any path is built.
+    An empty or blank value, or one with a `.` or `..` step in it (split on `/` and `\\`, as the
+    producer does), names nothing the catalog holds and would change the route: URL dot-segment
+    normalization, in the client, a proxy, or the server once `%2E` is decoded, drops or climbs a
+    step. The producer refuses such a value too, so it is refused here first, before any request.
     """
     stripped = value.strip()
-    if stripped in _NON_SEGMENTS:
-        what = "must not be empty or blank" if not stripped else f"{stripped!r} is a path step, not a name"
+    bad = next((step.strip() for step in _PATH_STEPS.split(stripped) if step.strip() in _NON_SEGMENTS), None)
+    if not stripped or bad is not None:
+        what = "must not be empty or blank" if not stripped else f"{bad!r} is a path step, not a name"
         return None, ToolFailure(
             {
                 "error": f"Invalid {name}: {what} (got {value!r})",
                 "detail": (
-                    f"The Catalog API route {route} takes {name} as a single path segment, and this value would "
-                    "drop or climb a segment instead of naming anything, so no request was sent."
-                ),
-            }
-        )
-    if "/" in value:
-        return None, ToolFailure(
-            {
-                "error": f"Unsupported {name}: a value containing '/' cannot be looked up yet (got {value!r})",
-                "detail": (
-                    f"The Catalog API route {route} takes {name} as a single path segment, and a '/' cannot travel in one, "
-                    "so no request was sent. This is not a 'not found' answer: the catalog may well hold this value."
+                    f"The Catalog API route {route} would read this value as a path step, and a '.' or '..' step "
+                    "would drop or climb a segment instead of naming anything, so no request was sent."
                 ),
             }
         )
@@ -429,12 +418,10 @@ async def get_genre_details(
     Returns a JSON object with the genre name and the number of artists associated with it.
 
     Args:
-        genre_name: Exact genre name, at most 500 characters (e.g. "Jazz", "Electronic", "Rock"). A name containing
-            "/" (such as "Funk / Soul") cannot be sent to the Catalog API route yet and returns
-            an error saying so, not a "not found"; 'get_trends' and 'find_path' take names as
-            query parameters and do accept it.
+        genre_name: Exact genre name, at most 500 characters (e.g. "Jazz", "Electronic", "Rock"). Pass the name as
+            written, slash included (such as "Funk / Soul" or "AC/DC").
     """
-    segment, error = _path_segment(genre_name, "genre_name", "/api/node/{node_id}")
+    segment, error = _path_segment(genre_name, "genre_name", "/api/node/{node_id:path}")
     if error:
         return error
     return await api_get(app_context(ctx), f"/api/node/{segment}", {"type": "genre"})
@@ -450,12 +437,10 @@ async def get_style_details(
     Returns a JSON object with the style name and the number of artists associated with it.
 
     Args:
-        style_name: Exact style name, at most 500 characters (e.g. "Acid Jazz", "Ambient", "Punk"). A name containing
-            "/" cannot be sent to the Catalog API route yet and returns an error saying so, not
-            a "not found"; 'get_trends' and 'find_path' take names as query parameters and do
-            accept it.
+        style_name: Exact style name, at most 500 characters (e.g. "Acid Jazz", "Ambient", "Punk"). Pass the name as
+            written, slash included (such as "Drum n Bass / Jungle").
     """
-    segment, error = _path_segment(style_name, "style_name", "/api/node/{node_id}")
+    segment, error = _path_segment(style_name, "style_name", "/api/node/{node_id:path}")
     if error:
         return error
     return await api_get(app_context(ctx), f"/api/node/{segment}", {"type": "style"})
@@ -618,13 +603,12 @@ async def lookup_release(
     Args:
         provider: The identifier namespace, exactly one of {providers} (lower-case).
         value: The identifier value as read off the release (barcode digits, catalogue
-            number, or matrix/runout inscription), exactly as given, at most 200 characters. A value containing "/"
-            cannot be sent to the Catalog API route yet and returns an error saying so, not a
-            "not found".
+            number, or matrix/runout inscription), exactly as given, at most 200 characters. Pass the value as
+            written, slash included (such as "ABC 123/45").
     """
     if provider not in _VALID_LOOKUP_PROVIDERS:
         return ToolFailure({"error": f"Invalid provider: {provider}. Must be one of: {', '.join(sorted(_VALID_LOOKUP_PROVIDERS))}"})
-    segment, error = _path_segment(value, "value", "/api/lookup/{provider}/{value}")
+    segment, error = _path_segment(value, "value", "/api/lookup/{provider}/{value:path}")
     if error:
         return error
     return await api_get(app_context(ctx), f"/api/lookup/{provider}/{segment}")

@@ -454,16 +454,27 @@ class TestGetGenreDetails:
         assert "error" in result
 
     @pytest.mark.asyncio
-    async def test_a_name_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx):
-        """The contracted `{node_id}` segment cannot carry `/`: say so instead of a false 404."""
+    @pytest.mark.parametrize(("name", "segment"), [("Funk / Soul", "Funk%20%2F%20Soul"), ("AC/DC", "AC%2FDC")])
+    async def test_a_name_with_a_slash_is_sent_whole_and_encoded(self, mock_context, app_ctx, name, segment):
+        """The contracted `{node_id:path}` route carries the whole name, slash included."""
         from mcp_server.server import get_genre_details
 
-        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
 
-        result = await get_genre_details(genre_name="Funk / Soul", ctx=mock_context)
+        result = await get_genre_details(genre_name=name, ctx=mock_context)
 
-        assert result["error"].startswith("Unsupported genre_name: a value containing '/' cannot be looked up yet")
-        assert "/api/node/{node_id}" in result["detail"]
+        assert result == {"name": name}
+        assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["a/../b", "a/./b", "../x", "x/..", "a\\..\\b"])
+    async def test_a_name_with_a_dot_step_inside_is_refused(self, mock_context, app_ctx, name):
+        from mcp_server.server import get_genre_details
+
+        result = await get_genre_details(genre_name=name, ctx=mock_context)
+
+        assert result["error"].startswith("Invalid genre_name: ")
+        assert "no request was sent" in result["detail"]
         app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -497,7 +508,7 @@ class TestGetGenreDetails:
         result = await get_genre_details(genre_name=name, ctx=mock_context)
 
         assert result["error"] == f"Invalid genre_name: {reason} (got {name!r})"
-        assert "/api/node/{node_id}" in result["detail"]
+        assert "/api/node/{node_id:path}" in result["detail"]
         assert "no request was sent" in result["detail"]
         app_ctx.client.get.assert_not_called()
 
@@ -525,16 +536,27 @@ class TestGetStyleDetails:
         assert "error" in result
 
     @pytest.mark.asyncio
-    async def test_a_name_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx):
-        """The contracted `{node_id}` segment cannot carry `/`: say so instead of a false 404."""
+    @pytest.mark.parametrize(("name", "segment"), [("Funk / Soul", "Funk%20%2F%20Soul"), ("AC/DC", "AC%2FDC")])
+    async def test_a_name_with_a_slash_is_sent_whole_and_encoded(self, mock_context, app_ctx, name, segment):
+        """The contracted `{node_id:path}` route carries the whole name, slash included."""
         from mcp_server.server import get_style_details
 
-        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"name": name}))
 
-        result = await get_style_details(style_name="Funk / Soul", ctx=mock_context)
+        result = await get_style_details(style_name=name, ctx=mock_context)
 
-        assert result["error"].startswith("Unsupported style_name: a value containing '/' cannot be looked up yet")
-        assert "/api/node/{node_id}" in result["detail"]
+        assert result == {"name": name}
+        assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/node/{segment}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["a/../b", "a/./b", "../x", "x/..", "a\\..\\b"])
+    async def test_a_name_with_a_dot_step_inside_is_refused(self, mock_context, app_ctx, name):
+        from mcp_server.server import get_style_details
+
+        result = await get_style_details(style_name=name, ctx=mock_context)
+
+        assert result["error"].startswith("Invalid style_name: ")
+        assert "no request was sent" in result["detail"]
         app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
@@ -568,7 +590,7 @@ class TestGetStyleDetails:
         result = await get_style_details(style_name=name, ctx=mock_context)
 
         assert result["error"] == f"Invalid style_name: {reason} (got {name!r})"
-        assert "/api/node/{node_id}" in result["detail"]
+        assert "/api/node/{node_id:path}" in result["detail"]
         assert "no request was sent" in result["detail"]
         app_ctx.client.get.assert_not_called()
 
@@ -876,22 +898,30 @@ class TestLookupRelease:
         result = await lookup_release(provider=provider, value=value, ctx=mock_context)
 
         assert result["error"] == f"Invalid value: {reason} (got {value!r})"
-        assert "/api/lookup/{provider}/{value}" in result["detail"]
+        assert "/api/lookup/{provider}/{value:path}" in result["detail"]
         app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("value", ["ABC 123/45", "A1/B1 side", "/"])
-    async def test_a_value_with_a_slash_is_refused_not_reported_as_not_found(self, mock_context, app_ctx, value):
-        """The contracted `{value}` segment cannot carry `/`: say so instead of a false 404."""
+    @pytest.mark.parametrize(("value", "segment"), [("ABC 123/45", "ABC%20123%2F45"), ("A1/B1 side", "A1%2FB1%20side"), ("/", "%2F")])
+    async def test_a_value_with_a_slash_is_sent_whole_and_encoded(self, mock_context, app_ctx, value, segment):
         from mcp_server.server import lookup_release
 
-        app_ctx.client.get = AsyncMock(return_value=_mock_response({"error": "Not Found"}, status_code=404))
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"releases": []}))
 
         result = await lookup_release(provider="catalog_number", value=value, ctx=mock_context)
 
-        assert result["error"].startswith("Unsupported value: a value containing '/' cannot be looked up yet")
-        assert "not a 'not found' answer" in result["detail"]
-        assert "404" not in result["error"]
+        assert result == {"releases": []}
+        assert app_ctx.client.get.call_args.args[0] == f"http://test-api:8004/api/lookup/catalog_number/{segment}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", ["a/../b", "a/./b", "../x", "x/.."])
+    async def test_a_value_with_a_dot_step_inside_is_refused(self, mock_context, app_ctx, value):
+        from mcp_server.server import lookup_release
+
+        result = await lookup_release(provider="catalog_number", value=value, ctx=mock_context)
+
+        assert result["error"].startswith("Invalid value: ")
+        assert "no request was sent" in result["detail"]
         app_ctx.client.get.assert_not_called()
 
     @pytest.mark.asyncio

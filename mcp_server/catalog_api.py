@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -12,6 +12,10 @@ import structlog
 from mcp.server.mcpserver import Context  # noqa: TC002 -- shared with runtime-inspected tool annotations
 
 from mcp_server.failure import ToolFailure
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 # Keep the historical logger identity while moving the HTTP boundary out of server.py.
@@ -429,6 +433,34 @@ async def _call(app: AppContext, method: str, path: str, **request: Any) -> dict
     return await _send(app, method, path, **request)
 
 
+def _too_deep(path: str) -> ToolFailure:
+    logger.error("API reply nested too deeply", route=path, limit=MAX_REPLY_DEPTH)
+    return ToolFailure({"error": "API returned a reply nested too deeply to read", "route": path})
+
+
+# The deepest nesting of objects and lists a reply may have. It is this server's own limit, so the same
+# reply is sent or refused on every platform: how deep a JSON reader or serialiser can go otherwise
+# depends on the stack of the machine it runs on. Real replies are a few levels deep.
+MAX_REPLY_DEPTH = 500
+
+
+def exceeds_depth(data: object, limit: int = MAX_REPLY_DEPTH) -> bool:
+    """Whether `data` nests objects or lists more than `limit` levels deep, counted without recursion."""
+    pending: list[tuple[object, int]] = [(data, 1)]
+    while pending:
+        node, depth = pending.pop()
+        if isinstance(node, dict):
+            children: Iterable[object] = node.values()
+        elif isinstance(node, list):
+            children = node
+        else:
+            continue
+        if depth > limit:
+            return True
+        pending.extend((child, depth + 1) for child in children)
+    return False
+
+
 async def _send(app: AppContext, method: str, path: str, *, anonymous: bool = False, **request: Any) -> dict[str, Any]:
     """Send one promoted Catalog API request and map its reply or failure to a tool result.
 
@@ -458,6 +490,8 @@ async def _send(app: AppContext, method: str, path: str, *, anonymous: bool = Fa
             media_type = _cap(content_type.split(";", 1)[0].strip(), 100) or "no content type"
             logger.error("API reply was not JSON", route=path, content_type=media_type)
             return ToolFailure({"error": f"API returned a reply that is not JSON ({media_type})", "route": path})
+        if exceeds_depth(data):
+            return _too_deep(path)
         if not isinstance(data, dict):
             return _not_an_object(app, path, data)
         return data
@@ -474,8 +508,7 @@ async def _send(app: AppContext, method: str, path: str, *, anonymous: bool = Fa
             }
         )
     except RecursionError:
-        logger.error("API reply nested too deeply", route=path)
-        return ToolFailure({"error": "API returned a reply nested too deeply to read", "route": path})
+        return _too_deep(path)
     except httpx.TimeoutException as exc:
         logger.error("API request timed out", route=path, error=_mask_base_url(repr(exc), app))
         return ToolFailure({"error": f"API request timed out: {_timeout_cause(app, exc)}", "route": path})
