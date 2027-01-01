@@ -11,6 +11,8 @@ from common import get_meter, get_tracer
 from common.runtime_metrics import SECONDS_DURATION_BUCKETS
 from opentelemetry.trace import Status, StatusCode
 
+from mcp_server.failure import ToolFailure
+
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import Histogram, Meter
@@ -20,8 +22,11 @@ ToolHandler = Callable[..., Awaitable[dict[str, Any]]]
 
 
 def is_error_result(result: object) -> bool:
-    """Return whether a tool handler's result reports a failure: a mapping with an `error` key."""
-    return isinstance(result, dict) and "error" in result
+    """Return whether a tool handler's result is one of this adapter's own failures (a `ToolFailure`).
+
+    A good Catalog API reply that happens to carry an `error` key is data, not a failure.
+    """
+    return isinstance(result, ToolFailure)
 
 
 def create_tool_duration_histogram(meter: Meter) -> Histogram:

@@ -220,7 +220,19 @@ class TestEveryRefusalIsAnError:
         assert expected in _payload(result)["error"]
 
     @pytest.mark.asyncio
-    async def test_a_path_the_shared_policy_cannot_find_is_an_error_result(self) -> None:
+    async def test_no_path_is_an_answer_not_an_error_result(self) -> None:
+        result = await _call(
+            lambda _request: httpx.Response(200, json={"found": False, "length": None, "path": []}),
+            "find_path",
+            {"from_name": "A", "from_type": "artist", "to_name": "B", "to_type": "artist"},
+        )
+
+        assert result.is_error is False
+        assert _payload(result)["found"] is False
+        assert "larger max_depth" in _payload(result)["reason"]
+
+    @pytest.mark.asyncio
+    async def test_a_null_path_reply_is_an_unexpected_reply_not_no_path(self) -> None:
         result = await _call(
             lambda _request: httpx.Response(200, content=b"null"),
             "find_path",
@@ -228,7 +240,7 @@ class TestEveryRefusalIsAnError:
         )
 
         assert result.is_error is True
-        assert _payload(result) == {"error": "No path found between the specified entities"}
+        assert "JSON null where an object was expected" in _payload(result)["error"]
 
     @pytest.mark.asyncio
     async def test_a_success_is_not_an_error_result(self) -> None:
@@ -297,3 +309,12 @@ class TestRepliesThatAreNotObjects:
         assert "hunter2" not in text
         assert len(text) < 200
         assert text.endswith("…")
+
+
+def test_narrowing_advice_names_the_arguments_of_that_tool_or_says_it_has_none() -> None:
+    from mcp_server.registration import narrowing_advice
+    from mcp_server.tool_routing import find_path, get_genre_tree, search
+
+    assert narrowing_advice(search) == "Narrow the request with types, media, country, limit."
+    assert narrowing_advice(find_path) == "Narrow the request with max_depth."
+    assert narrowing_advice(get_genre_tree).startswith("get_genre_tree has no argument that narrows its answer")

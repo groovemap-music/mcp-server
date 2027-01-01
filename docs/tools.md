@@ -142,6 +142,14 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   content decoding). A longer reply is abandoned, and the tool returns
   `{"error": "API response exceeded the 1,048,576-byte limit", ...}` instead of any part of
   it. The largest promoted replies, such as the whole genre tree, are tens of kilobytes.
+- A result is sent once, as compact JSON text with no padding, and the limit on what is sent is
+  counted on that text: 256 KiB (262,144 bytes) by default, set with
+  `GROOVEMAP_MCP_MAX_RESULT_BYTES` (a whole number of bytes, at least 1,024). A result over it is
+  not sent in part; the tool returns `{"error": "Result too large: <n> bytes of JSON, over the
+  <limit>-byte limit", "detail": ...}`; the `detail` names the tool's own arguments that shrink the answer (`limit`, `max_depth`, `types`, `media`, `country`) or says it has none. 256 KiB is roughly 65,000 tokens. A reply nested too
+  deeply to read is refused as `API returned a reply nested too deeply to read`.
+- Only this adapter's own failures set `isError`. A good Catalog API reply that carries an
+  `error` key of its own, even `null`, is data and is sent as a success.
 - A new `nlq_query` question needs `GROOVEMAP_CATALOG_APP_TOKEN` with the `nlq:query` scope and
   spends its owner's daily allowance; without a token only publicly cached questions are answered.
 - Every tool carries MCP tool annotations. The twelve catalog tools other than `nlq_query` and
@@ -177,8 +185,15 @@ failures also name the request by `route`, its path without the configured `API_
 | A reply over 1 MiB | `API response exceeded the 1,048,576-byte limit`, with a `detail`. |
 | Any other request failure, such as a refused connection | `API request failed: <reason>`, with any occurrence of the base URL masked as `<API_BASE_URL>`. |
 
-`find_path`'s "not found" and "No path found between the specified entities" answers come from
-the shared path policy as `{"error": ...}` and are error results too.
+`find_path` is not a failure when the Catalog API finds no path between two entities it knows.
+The route answers `{"found": false, "length": null, "path": []}`, and the tool passes that on as a
+normal result with a `reason`: the two are not connected within `max_depth`, and a larger
+`max_depth` (at most 10) may find a path. An unknown name is the route's 404 and stays a failure
+that names it (`API returned HTTP 404: Artist 'X' not found`), and two widely connected ends are
+its 422 or 504 `path search too broad`. The route never answers `null`; if it did, that would be
+an unexpected reply, reported as `API returned a JSON null where an object was expected`.
+A confirmation for `set_consent` that comes back without the answer the form asks for is refused
+as `consent not granted: the collector's answer could not be read`, with nothing sent.
 
 ## Media filter and block
 

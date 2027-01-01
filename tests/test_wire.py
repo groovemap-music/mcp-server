@@ -65,6 +65,13 @@ TRANSPORTS = ("stdio", "streamable-http")
 # Identifiers the stand-in answers specially, the way the producer answers a miss or a huge row.
 MISSING_ID = "404404"
 HUGE_ID = "2097152"
+# Replies that are small as compact JSON but were big once pretty-printed, and one too big to send.
+FITS_ID = "200000"  # about 200,000 bytes compact: under the send limit, over it when indented
+TOO_BIG_TO_SEND_ID = "400000"  # about 400,000 bytes compact: under the read limit, over the send limit
+SHALLOW_NEST_ID = "400"  # nested 400 deep
+DEEP_NEST_ID = "100000"  # nested too deep for the JSON reader
+MAX_SEND_BYTES = 262_144
+SURROGATE_ID = "55296"  # a reply holding the lone surrogate \ud800
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +178,14 @@ async def _collaborators(request: Request) -> Response:
     if isinstance(limit, JSONResponse):
         return limit
     artist_id = request.path_params["artist_id"]
+    if artist_id in {FITS_ID, TOO_BIG_TO_SEND_ID}:
+        rows = int(artist_id) // 50
+        return JSONResponse({"artist_id": artist_id, "collaborators": [{"id": n, "n": "x" * 30} for n in range(rows)]})
+    if artist_id == SURROGATE_ID:
+        return Response('{"artist_id":"1","collaborators":["\\ud800"]}', media_type="application/json")
+    if artist_id in {SHALLOW_NEST_ID, DEEP_NEST_ID}:
+        depth = int(artist_id)
+        return Response('{"a":' * depth + "1" + "}" * depth, media_type="application/json")
     if artist_id == HUGE_ID:
         # A reply past the adapter's 1 MiB limit, as a runaway result set would be.
         return JSONResponse({"artist_id": artist_id, "collaborators": ["x" * 1024] * 2048})
@@ -190,6 +205,15 @@ async def _path(request: Request) -> Response:
     if isinstance(depth, JSONResponse):
         return depth
     params = request.query_params
+    # The producer's answers: an unknown name is a 404, two entities with no path within max_depth are
+    # `found: false` with an empty path, and two hubs are refused as too broad.
+    for name, kind in (("from_name", "from_type"), ("to_name", "to_type")):
+        if params[name] == "Unknown":
+            return JSONResponse({"error": f"{params.get(kind, 'artist').capitalize()} 'Unknown' not found"}, status_code=404)
+    if params["from_name"] == "Nobody":
+        return JSONResponse({"found": False, "length": None, "path": []})
+    if params["from_name"] == "Hub":
+        return JSONResponse({"error": "path search too broad", "detail": "Both ends are very widely connected"}, status_code=422)
     return JSONResponse(
         {
             "found": True,
@@ -208,6 +232,8 @@ async def _lookup(request: Request) -> Response:
 
 async def _nlq(request: Request) -> Response:
     body = await request.json()
+    if body["query"] == "good reply with an error key":
+        return JSONResponse({"answer": "Miles Davis recorded for Columbia.", "entities": [], "error": None})
     return JSONResponse({"answer": f"answered: {body['query']}", "entities": []})
 
 
@@ -382,14 +408,17 @@ class Wire:
     extra: dict[str, str] = field(default_factory=dict)
 
     @contextlib.asynccontextmanager
-    async def connect(self, *, elicit: bool | None = None, mode: str = "auto") -> AsyncIterator[Client]:
-        """Connect as a client. `elicit` declares form elicitation and answers grant or decline."""
+    async def connect(self, *, elicit: bool | None = None, mode: str = "auto", answer: dict[str, Any] | None = None) -> AsyncIterator[Client]:
+        """Connect as a client. `elicit` declares form elicitation and answers grant or decline.
+
+        `answer`, when given, is what an accepting collector sends back instead of `{"grant": true}`.
+        """
         callback = None
         if elicit is not None:
 
             async def callback(_context: Any, _params: Any) -> ElicitResult:
                 if elicit:
-                    return ElicitResult(action="accept", content={"grant": True})
+                    return ElicitResult(action="accept", content={"grant": True} if answer is None else answer)
                 return ElicitResult(action="decline")
 
         if self.transport == "stdio":
@@ -638,6 +667,101 @@ async def test_an_oversized_reply_is_abandoned_not_forwarded(wire: Wire) -> None
     assert data["route"] == f"/api/collaborators/{HUGE_ID}"
     assert sum(len(block.text) for block in result.content if isinstance(block, TextContent)) < 2_000
     assert [seen.path for seen in wire.catalog.requests()] == [f"/api/collaborators/{HUGE_ID}"]
+
+
+# --- what is sent is what is counted, and only the adapter's own failures are failures (F3, F7, F13, F15) ---
+
+
+@pytest.mark.asyncio
+async def test_a_result_is_sent_as_compact_json_and_counted_on_what_is_sent(wire: Wire) -> None:
+    async with wire.connect() as client:
+        result = await client.call_tool("get_collaborators", {"artist_id": FITS_ID})
+
+    assert result.is_error is False
+    (block,) = result.content
+    assert isinstance(block, TextContent)
+    assert "\n" not in block.text
+    assert ": " not in block.text[:40]
+    assert len(block.text.encode()) <= MAX_SEND_BYTES
+    assert len(json.dumps(json.loads(block.text), indent=2).encode()) > MAX_SEND_BYTES  # the old text would have been over the limit
+
+
+@pytest.mark.asyncio
+async def test_a_result_over_the_send_limit_is_refused_not_sent(wire: Wire) -> None:
+    async with wire.connect() as client:
+        result = await client.call_tool("get_collaborators", {"artist_id": TOO_BIG_TO_SEND_ID})
+
+    assert result.is_error is True
+    data = payload(result)
+    assert data["error"].startswith("Result too large: ")
+    assert f"over the {MAX_SEND_BYTES:,}-byte limit" in data["error"]
+    assert "GROOVEMAP_MCP_MAX_RESULT_BYTES" in data["detail"]
+    assert "Narrow the request with limit." in data["detail"]
+    assert sum(len(block.text) for block in result.content if isinstance(block, TextContent)) < 2_000
+
+
+@pytest.mark.asyncio
+async def test_a_reply_nested_400_deep_is_sent_and_one_too_deep_to_read_is_the_tools_own_error(wire: Wire) -> None:
+    async with wire.connect() as client:
+        shallow = await client.call_tool("get_collaborators", {"artist_id": SHALLOW_NEST_ID})
+        deep = await client.call_tool("get_collaborators", {"artist_id": DEEP_NEST_ID})
+
+    assert shallow.is_error is False
+    assert deep.is_error is True
+    assert payload(deep) == {"error": "API returned a reply nested too deeply to read", "route": f"/api/collaborators/{DEEP_NEST_ID}"}
+
+
+@pytest.mark.asyncio
+async def test_a_good_reply_with_an_error_key_is_a_success(wire: Wire) -> None:
+    async with wire.connect() as client:
+        result = await client.call_tool("nlq_query", {"query": "good reply with an error key"})
+
+    assert result.is_error is False
+    assert payload(result) == {"answer": "Miles Davis recorded for Columbia.", "entities": [], "error": None}
+
+
+@pytest.mark.asyncio
+async def test_no_path_is_an_answer_an_unknown_name_and_two_hubs_are_failures(wire: Wire) -> None:
+    arguments = {"from_type": "artist", "to_name": "Miles Davis", "to_type": "artist"}
+    async with wire.connect() as client:
+        none = await client.call_tool("find_path", {"from_name": "Nobody", **arguments})
+        unknown = await client.call_tool("find_path", {"from_name": "Unknown", **arguments})
+        hubs = await client.call_tool("find_path", {"from_name": "Hub", **arguments})
+
+    assert none.is_error is False
+    data = payload(none)
+    assert (data["found"], data["path"], data["length"]) == (False, [], None)
+    assert "not connected within max_depth" in data["reason"]
+    assert "larger max_depth" in data["reason"]
+    assert unknown.is_error is True
+    assert payload(unknown)["error"] == "API returned HTTP 404: Artist 'Unknown' not found"
+    assert hubs.is_error is True
+    assert "path search too broad" in payload(hubs)["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_holding_a_lone_surrogate_still_arrives_escaped(wire: Wire) -> None:
+    async with wire.connect() as client:
+        result = await client.call_tool("get_collaborators", {"artist_id": SURROGATE_ID})
+
+    assert result.is_error is False
+    (block,) = result.content
+    assert isinstance(block, TextContent)
+    assert "\\ud800" in block.text
+    assert json.loads(block.text)["collaborators"] == ["\ud800"]
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_elicitation_with_the_wrong_content_grants_nothing_and_says_so_in_the_tools_shape(wire: Wire) -> None:
+    async with wire.connect(elicit=True, answer={}) as client:
+        result = await client.call_tool("set_consent", {"purpose": consent_purposes()[0], "granted": True})
+
+    assert result.is_error is True
+    data = payload(result)
+    assert data["error"] == "consent not granted: the collector's answer could not be read"
+    assert "Error executing tool" not in data["error"]
+    assert "unchanged" in data["detail"].lower()
+    no_request_sent(wire.catalog)
 
 
 # --- slash: a value with "/" is refused with the reason, never a false "not found" (F1) ---

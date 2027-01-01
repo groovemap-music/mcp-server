@@ -28,7 +28,7 @@ flowchart LR
    exposed as tools. `catalog-api` applies route validation, rate limiting, query
    semantics, and persistence policy.
 4. The server streams the Catalog API reply, reads at most 1 MiB of it, and returns the JSON
-   result once, as the text content of the MCP tool result (no `structuredContent` copy).
+   result once, as the compact text content of the MCP tool result, capped at 256 KiB (`GROOVEMAP_MCP_MAX_RESULT_BYTES`) (no `structuredContent` copy).
    A longer reply, a refused argument, and transport and upstream failures are returned as
    `{"error": ...}` objects in a tool result whose `isError` is set (see
    [failure results](tools.md#failure-results)).

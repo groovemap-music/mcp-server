@@ -18,6 +18,7 @@ from mcp_server.catalog_api import (
     BaseUrlError,
     SettingError,
     delegated_tools_choice,
+    max_result_bytes_choice,
     normalize_base_url,
     probe_catalog_api,
     redact_url,
@@ -73,6 +74,7 @@ async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
     app_token = getenv("GROOVEMAP_CATALOG_APP_TOKEN") or None
     delegated_tools = delegated_tools_choice(getenv(DELEGATED_TOOLS_SETTING), token_configured=app_token is not None)
     base_url = normalize_base_url(getenv("API_BASE_URL", "http://localhost:8004"), delegated=app_token is not None)
+    max_result_bytes = max_result_bytes_choice(getenv("GROOVEMAP_MCP_MAX_RESULT_BYTES"))
     quiet_http_client_logs()
     if not delegated_tools:
         withdraw_delegated_tools(server)
@@ -87,7 +89,7 @@ async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
         logger.info(
             "🚀 MCP server ready", api_base_url=redact_url(base_url), delegation_configured=app_token is not None, delegated_tools=delegated_tools
         )
-        app = AppContext(client=client, base_url=base_url, app_token=app_token, delegated_tools=delegated_tools)
+        app = AppContext(client=client, base_url=base_url, app_token=app_token, delegated_tools=delegated_tools, max_result_bytes=max_result_bytes)
         # In the background, so a Catalog API that hangs never delays the first `initialize`.
         probe = asyncio.create_task(probe_catalog_api(app))
         try:
@@ -149,6 +151,7 @@ def main() -> None:
     try:
         normalize_base_url(environ.get("API_BASE_URL", "http://localhost:8004"), delegated=bool(environ.get("GROOVEMAP_CATALOG_APP_TOKEN")))
         delegated_tools_choice(environ.get(DELEGATED_TOOLS_SETTING), token_configured=bool(environ.get("GROOVEMAP_CATALOG_APP_TOKEN")))
+        max_result_bytes_choice(environ.get("GROOVEMAP_MCP_MAX_RESULT_BYTES"))
     except (BaseUrlError, SettingError) as error:
         sys.exit(f"groovemap-mcp: {error}")
     shutdown_timeout_s = shutdown_timeout_from_env(environ)

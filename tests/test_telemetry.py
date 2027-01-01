@@ -16,6 +16,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
+from mcp_server.failure import ToolFailure
 from tests.conftest import json_response, verb_backed_client
 
 
@@ -153,12 +154,25 @@ class TestInstrumentedDecorator:
         assert durations[0].sum >= 0
 
     @pytest.mark.asyncio
+    async def test_records_a_success_for_a_good_reply_with_an_error_key(self, metric_reader: InMemoryMetricReader) -> None:
+        from mcp_server.telemetry import instrumented as _instrumented
+
+        @_instrumented("fake_tool")
+        async def handler() -> dict[str, Any]:
+            return {"answer": "x", "error": None}
+
+        await handler()
+
+        (call,) = _data_points(metric_reader, "groovemap.mcp.tool.calls")
+        assert dict(call.attributes) == {"tool": "fake_tool", "outcome": "success"}
+
+    @pytest.mark.asyncio
     async def test_records_error_outcome_for_error_dict(self, metric_reader: InMemoryMetricReader) -> None:
         from mcp_server.telemetry import instrumented as _instrumented
 
         @_instrumented("fake_tool")
         async def handler() -> dict[str, Any]:
-            return {"error": "boom"}
+            return ToolFailure({"error": "boom"})
 
         result = await handler()
         assert result == {"error": "boom"}

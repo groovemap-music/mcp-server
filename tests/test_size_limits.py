@@ -211,3 +211,25 @@ class TestResultSentOnce:
         assert result.is_error is True
         assert len(text) < 1_000
         assert json.loads(text)["error"] == f"API response exceeded the {MAX_RESPONSE_BYTES:,}-byte limit"
+
+
+class TestMaxResultBytesSetting:
+    """GROOVEMAP_MCP_MAX_RESULT_BYTES: a whole number of bytes from 1,024 up, else the default."""
+
+    def test_unset_or_blank_is_the_default(self) -> None:
+        from mcp_server.catalog_api import DEFAULT_MAX_RESULT_BYTES, max_result_bytes_choice
+
+        assert max_result_bytes_choice(None) == max_result_bytes_choice("  ") == DEFAULT_MAX_RESULT_BYTES == 262_144
+
+    def test_a_number_is_used(self) -> None:
+        from mcp_server.catalog_api import max_result_bytes_choice
+
+        assert max_result_bytes_choice(" 2048 ") == 2048
+
+    @pytest.mark.parametrize("raw", ["1023", "-5", "12k", "0x400", "1.5"])
+    def test_anything_else_is_refused_without_echoing_it(self, raw: str) -> None:
+        from mcp_server.catalog_api import SettingError, max_result_bytes_choice
+
+        with pytest.raises(SettingError, match="GROOVEMAP_MCP_MAX_RESULT_BYTES must be") as info:
+            max_result_bytes_choice(raw)
+        assert raw not in str(info.value)
