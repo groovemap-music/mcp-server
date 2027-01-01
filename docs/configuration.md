@@ -1,16 +1,17 @@
 # MCP server configuration
 
-The server has two application settings:
+The server has three application settings:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `API_BASE_URL` | `http://localhost:8004` | Base URL for the GrooveMap Catalog API. Checked once at startup: it must start with `http://` or `https://` and name a host, and the server exits with a message naming the problem (never the value) if it carries a `?query` or `#fragment`, or carries `user:password@` while `GROOVEMAP_CATALOG_APP_TOKEN` is set (the delegated tools need an address without userinfo). Trailing slashes are removed. A path is kept as a prefix in front of each route. |
-| `GROOVEMAP_CATALOG_APP_TOKEN` | unset | Delegated Catalog API app token for the three delegated tools |
+| `GROOVEMAP_CATALOG_APP_TOKEN` | unset | Catalog API app token. Signs `nlq_query` (scope `nlq:query`) and the three delegated tools (scopes `activity:write`, `consent:read`, `consent:write`) |
+| `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS` | `off` | `on` (or `true`, `1`, `yes`) offers `get_consent`, `set_consent` and `record_recommendation_outcome`; unset or `off` leaves the token signing `nlq_query` only. Any other value, or `on` without a token, stops startup. With a token and the setting unset, startup logs one line naming the withheld tools and this setting |
 
 Streamable HTTP adds four listener settings, described under
 [Streamable HTTP bind](#streamable-http-bind).
 
-`app_lifespan` reads both once at startup. The server reads no other credential variable,
+`app_lifespan` reads all three once at startup. The server reads no other credential variable,
 and it adds an authorization header only to the delegated routes and to `/api/nlq/query` — every other catalog route is
 still requested with no credential at all, so the server and its Catalog API connection
 belong inside a trusted deployment boundary either way. With
@@ -23,7 +24,9 @@ Catalog API answers a question from its public cache for anyone, but runs a new 
 caller whose app token has the `nlq:query` scope; each such question counts against the token
 owner's daily allowance and a global daily budget. `nlq_query` sends `GROOVEMAP_CATALOG_APP_TOKEN`
 on `/api/nlq/query`, so that token needs the `nlq:query` scope (in addition to the delegated
-scopes, if the delegated tools are used). Catalog API refuses a token that is revoked or lacks
+scopes, if the delegated tools are used). Without a token, only publicly cached questions are
+answered. To allow new questions but offer no write tool, mint the token with `nlq:query` alone and
+leave the delegated-tools setting unset. Catalog API refuses a token that is revoked or lacks
 the scope with a 401 before it reads the cache, so on a 401 the server asks once more without the
 token: a cached question is still answered. If that second request is also refused with 401, the
 tool reports `sign-in required`, saying the configured token was refused (revoked or without the
@@ -41,7 +44,9 @@ are acting on. `GROOVEMAP_CATALOG_APP_TOKEN` is that credential and the only way
 one. `app_lifespan` reads it once at startup; no tool accepts it as an argument, no tool can
 reach the environment, and it appears in no input schema.
 
-Delegation is opt-in. With the variable unset the server still starts, the thirteen catalog
+Delegation is opt-in twice: the token, and `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on`. The token alone signs `nlq_query` only, so a
+deployment can have natural-language questions without the writes. `get_consent` is behind the
+same setting because it reads the token owner's private decisions. With either missing the server still starts, the thirteen catalog
 tools behave exactly as they always have, and the three delegated tools are not offered:
 `tools/list` returns the catalog tools only. Setting the token adds two writes to what an
 assistant can do, recording recommendation outcomes and granting or revoking consent. A
@@ -58,16 +63,17 @@ can never recover it, so capture it then:
 curl -X POST "$API_BASE_URL/api/user/app-tokens" \
   -H "Authorization: Bearer <the collector's session token>" \
   -H "Content-Type: application/json" \
-  -d '{"name": "mcp-server delegation", "scopes": ["activity:write", "consent:read", "consent:write"]}'
+  -d '{"name": "mcp-server delegation", "scopes": ["activity:write", "consent:read", "consent:write", "nlq:query"]}'
 ```
 
-Three scopes, one per delegated tool:
+Three scopes, one per delegated tool, plus `nlq:query` for `nlq_query`:
 
 | Scope | Grants | Used by |
 | --- | --- | --- |
 | `activity:write` | Recording an outcome against a recommendation | `record_recommendation_outcome` |
 | `consent:read` | Reading the collector's consent decisions | `get_consent` |
 | `consent:write` | Granting or revoking one consent purpose | `set_consent` |
+| `nlq:query` | Running a new natural-language question (counts against the owner's daily allowance) | `nlq_query` |
 
 Grant only the scopes the deployment actually uses. A server that never reports outcomes
 does not need `activity:write`.

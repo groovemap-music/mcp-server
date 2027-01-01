@@ -827,10 +827,12 @@ TOOL_HANDLERS = CATALOG_HANDLERS + DELEGATED_HANDLERS
 # What each tool does to the collector's data, as MCP tool annotations, so a client can tell the
 # reads from the writes before calling one (and ask the person first, or refuse, for a write).
 # Every tool talks only to GrooveMap's own Catalog API, a closed domain, so none is open-world.
-# `nlq_query` is a POST, but it only asks a question: it is a read.
+# `nlq_query` asks a question and changes nothing in the catalog, but a new question spends the
+# token owner's daily allowance and a global daily budget, so it is not marked read-only.
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     **{handler.__name__: _READ for handler in CATALOG_HANDLERS},
+    "nlq_query": ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False),
     "get_consent": _READ,
     # Appends one event per call; it never changes or removes what is already recorded, and a
     # repeated call records a second event.

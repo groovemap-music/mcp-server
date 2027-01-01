@@ -49,8 +49,8 @@ untrusted network. That design is owned by the
 
 ## Catalog API authentication boundary
 
-The catalog routes are public, no-token Catalog API routes; the three delegated tools carry
-a scoped app token supplied by configuration; erasure and export are never exposed as tools.
+The catalog routes are public, no-token Catalog API routes, except that `nlq_query` and the
+three delegated tools carry a scoped app token supplied by configuration; erasure and export are never exposed as tools. Unless `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on`, the token serves `nlq_query` only.
 `API_BASE_URL` must therefore still identify a Catalog API endpoint reachable only within the
 trusted local or deployment boundary, because the catalog half of the surface is protected by
 that boundary and nothing else.
@@ -70,19 +70,25 @@ log. Trace span attributes do carry the full request URL (userinfo redacted); se
 The delegated half is `record_recommendation_outcome`, `get_consent`, and `set_consent`. They
 act for a collector, so they need a credential, and `GROOVEMAP_CATALOG_APP_TOKEN` is the only
 way to supply one: `app_lifespan` reads it once at startup, no tool accepts it as an argument,
-and no tool can reach the environment. With the variable unset the server does not offer
+and no tool can reach the environment. With the variable unset, or with it set but `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS` not `on`, the server does not offer
 those three tools at all (`app_lifespan` withdraws them before answering any request), and
 their handlers still return a `delegation not configured` error without making a request. That
 is the safe default: an operator opts a deployment into delegation rather than out of it.
+The same token also signs `nlq_query`, which a new question needs, so the token alone cannot
+offer the writes: they need their own explicit choice, `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on` (refused at startup without a
+token). `get_consent` is behind the same choice: it is a read, but of the token owner's private
+decisions. Upgrading a deployment that has a token and relied on these tools needs that setting;
+the server logs one startup line naming the withheld tools and the setting.
 
 Catalog text and NLQ answers flow back into the same assistant that can call `set_consent`, so
 text planted in the catalog could ask the assistant to grant consent. The server does not rely
 on the assistant to refuse. It asks the collector to confirm each grant through MCP form
 elicitation and sends the grant only on an explicit yes. A client that cannot ask the collector
 cannot grant consent through this server. The tools' MCP annotations mark `set_consent` and
-`record_recommendation_outcome` as writes and every other tool as read-only, so a client can
-also ask before a write or refuse it. The bearer header goes only
-to the delegated routes, and the token is never logged, never echoed in an error, and never
+`record_recommendation_outcome` as writes. `nlq_query` is not marked read-only either, because a
+new question spends the token owner's daily allowance and a global daily budget; every other
+tool is read-only, so a client can also ask before a write or refuse it. The bearer header goes
+only to the delegated routes and to `/api/nlq/query`, and the token is never logged, never echoed in an error, and never
 returned to the agent.
 
 Erasure and export are deliberately absent from the tool surface even though the promoted

@@ -1,7 +1,7 @@
 # MCP tool reference
 
 The server has sixteen tools: thirteen that read the catalog and three that act for the
-collector. It offers the three only when `GROOVEMAP_CATALOG_APP_TOKEN` is set; without it,
+collector. It offers the three only when `GROOVEMAP_CATALOG_APP_TOKEN` is set and `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on`; without both,
 `tools/list` returns the thirteen catalog tools alone. The MCP SDK derives the input schemas from the typed handlers in
 `mcp_server.tool_routing`; injected `ctx` is never exposed as an input, and neither is the
 delegated app token. All data operations use the promoted Catalog API v1
@@ -31,7 +31,7 @@ revision and digest.
 
 These three act for the collector, so each one carries the delegated app token described in
 [transports and security](security.md#catalog-api-authentication-boundary). With
-`GROOVEMAP_CATALOG_APP_TOKEN` unset the server withdraws them at startup, before it answers any
+`GROOVEMAP_CATALOG_APP_TOKEN` unset, or `GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS` not `on`, the server withdraws them at startup, before it answers any
 request, so a client never sees them. The handlers still refuse with
 `{"error": "delegation not configured", ...}` and make no request if they are reached some other
 way, so an unconfigured deployment never reaches the API with an unauthenticated write.
@@ -142,8 +142,12 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   content decoding). A longer reply is abandoned, and the tool returns
   `{"error": "API response exceeded the 1,048,576-byte limit", ...}` instead of any part of
   it. The largest promoted replies, such as the whole genre tree, are tens of kilobytes.
-- Every tool carries MCP tool annotations. The thirteen catalog tools and `get_consent` set
-  `readOnlyHint: true`. `set_consent` is a write that replaces the previous decision
+- A new `nlq_query` question needs `GROOVEMAP_CATALOG_APP_TOKEN` with the `nlq:query` scope and
+  spends its owner's daily allowance; without a token only publicly cached questions are answered.
+- Every tool carries MCP tool annotations. The twelve catalog tools other than `nlq_query` and
+  `get_consent` set `readOnlyHint: true`. `nlq_query` sets `readOnlyHint: false`,
+  `destructiveHint: false`, `idempotentHint: false`: it changes nothing in the catalog, but a new
+  question spends an allowance. `set_consent` is a write that replaces the previous decision
   (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`).
   `record_recommendation_outcome` is a write that only appends (`readOnlyHint: false`,
   `destructiveHint: false`, `idempotentHint: false`: each call records another event). All
