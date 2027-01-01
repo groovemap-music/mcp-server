@@ -1,5 +1,6 @@
 """Bind tool-routing policy to an MCP server instance."""
 
+import inspect
 import json
 from contextlib import suppress
 from functools import wraps
@@ -11,6 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, TextContent
 from pydantic import ValidationError
 
+from mcp_server.catalog_api import DEFAULT_MAX_RESULT_BYTES, MAX_RESULT_BYTES_SETTING, app_context
 from mcp_server.telemetry import ToolHandler, instrumented, is_error_result
 from mcp_server.tool_routing import DELEGATED_HANDLERS, TOOL_ANNOTATIONS, TOOL_HANDLERS
 
@@ -31,25 +33,89 @@ _NAME_ECHO_CHARS = 64
 _NAME_ECHO_COUNT = 10
 
 
+def compact_json(payload: object) -> str:
+    """Serialise `payload` once, with no padding: the text that is sent is the text that is counted.
+
+    Non-ASCII text is kept as it is. A lone surrogate (JSON `"\\ud800"`) cannot be encoded as UTF-8,
+    so a payload holding one is written with every non-ASCII character escaped instead: the
+    data still arrives, and the text can always be encoded.
+    """
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+    return text
+
+
+# The arguments that shrink an answer, when a tool has them.
+_NARROWING_ARGUMENTS = ("limit", "max_depth", "types", "media", "country")
+
+
+def narrowing_advice(func: ToolHandler) -> str:
+    """Name the arguments of this tool that shrink its answer, read from its own signature, or say it has none."""
+    names = [name for name in inspect.signature(func).parameters if name in _NARROWING_ARGUMENTS]
+    if names:
+        return f"Narrow the request with {', '.join(names)}."
+    return f"{func.__name__} has no argument that narrows its answer, so raise {MAX_RESULT_BYTES_SETTING} in the server's environment if the whole result is needed."
+
+
 def error_result(payload: dict[str, Any]) -> CallToolResult:
     """Return `payload` as an MCP error result: the same JSON text, with `isError` set."""
-    return CallToolResult(content=[TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, indent=2))], is_error=True)
+    return CallToolResult(content=[TextContent(type="text", text=compact_json(payload))], is_error=True)
 
 
-def flag_errors(func: ToolHandler) -> Callable[..., Awaitable[dict[str, Any] | CallToolResult]]:
-    """Send a handler's `{"error": ...}` result to the client as an error result.
+def _result_limit(kwargs: dict[str, Any]) -> int:
+    """The most bytes one result may send: the running server's setting, else the default for a direct call."""
+    try:
+        return app_context(kwargs["ctx"]).max_result_bytes
+    except KeyError, AttributeError, LookupError:
+        return DEFAULT_MAX_RESULT_BYTES
+
+
+def too_large(size: int, limit: int, advice: str) -> dict[str, Any]:
+    """The refusal for a result whose JSON text is over the limit; `advice` says how to narrow the request."""
+    return {
+        "error": f"Result too large: {size:,} bytes of JSON, over the {limit:,}-byte limit",
+        "detail": (
+            f"Nothing from it was sent. A reply this size does not fit in an assistant's context. {advice} "
+            f"The limit can be raised with {MAX_RESULT_BYTES_SETTING} in the server's environment."
+        ),
+    }
+
+
+def flag_errors(func: ToolHandler) -> Callable[..., Awaitable[CallToolResult]]:
+    """Send every handler result to the client as one compact JSON text, with `isError` set for a failure.
 
     The handlers report a refused argument, an unconfigured delegation, or a Catalog API
-    failure as a mapping with an `error` key. Without this the SDK would send that mapping
-    as an ordinary success, so a client could not tell a failure from data. The payload is
-    kept as the result's JSON text, exactly as a success would be sent, rather than raised
-    as `ToolError`, whose message the SDK prefixes with `Error executing tool <name>: `.
+    failure as a `ToolFailure`. Without this the SDK would send that mapping as an ordinary
+    success, so a client could not tell a failure from data. A good reply that has an `error`
+    key of its own is data and is sent as a success. The payload is kept as the result's JSON
+    text rather than raised as `ToolError`, whose message the SDK prefixes with
+    `Error executing tool <name>: `.
+
+    The text is made here, once and without padding, and the size limit is applied to it: the
+    bytes counted are the bytes sent. A result over the limit, or one too deeply nested to
+    serialise, is refused with an error in the tools' own shape.
     """
 
+    advice = narrowing_advice(func)
+
     @wraps(func)
-    async def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any] | CallToolResult:
+    async def wrapper(*args: Any, **kwargs: Any) -> CallToolResult:
         result = await func(*args, **kwargs)
-        return error_result(result) if is_error_result(result) else result
+        if is_error_result(result):
+            return error_result(result)
+        try:
+            text = compact_json(result)
+        except RecursionError, ValueError:
+            return error_result({"error": "The Catalog API reply is nested too deeply to send", "detail": "Nothing from it was sent."})
+        limit = _result_limit(kwargs)
+        size = len(text.encode())
+        if size > limit:
+            logger.warning("Result over the size limit refused", tool=func.__name__, result_bytes=size, limit_bytes=limit)
+            return error_result(too_large(size, limit, advice))
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=False)
 
     return wrapper
 
@@ -119,6 +185,22 @@ def unknown_arguments_error(tool: Tool, unknown: list[str]) -> dict[str, Any]:
     return {"error": f"Unknown argument(s): {', '.join(shown)}{more}. {takes}", "detail": _NOT_SENT}
 
 
+_UNREADABLE_ANSWER = "accepted elicitation"
+
+
+def unreadable_confirmation() -> dict[str, Any]:
+    """The refusal for an accepted confirmation whose content does not fit the form it answered.
+
+    The SDK would send `Error executing tool <name>: Resolver '<module:function>' received an
+    accepted elicitation ...`. Nothing is granted, which is right; this says so the way the
+    other refusals do.
+    """
+    return {
+        "error": "consent not granted: the collector's answer could not be read",
+        "detail": "The confirmation came back without the answer the form asks for. No request was sent to the Catalog API; the consent decision is unchanged.",
+    }
+
+
 class GrooveMapServer(MCPServer[Any]):
     """The MCP server with this adapter's argument policy at the protocol boundary.
 
@@ -146,6 +228,9 @@ class GrooveMapServer(MCPServer[Any]):
         try:
             return await super().call_tool(name, arguments, context)
         except ToolError as exc:
+            if tool is not None and not isinstance(exc, UnexpectedToolError) and _UNREADABLE_ANSWER in str(exc):
+                logger.info("🚫 Confirmation answer unreadable", tool=name)
+                return error_result(unreadable_confirmation())
             if tool is None or isinstance(exc, UnexpectedToolError) or not isinstance(exc.__cause__, ValidationError):
                 raise
             # Field names only: the rejected values are the caller's data.

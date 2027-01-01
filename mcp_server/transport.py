@@ -204,6 +204,7 @@ environment (Streamable HTTP listener only):
 
 environment (all transports):
   API_BASE_URL             Catalog API base URL the tools call
+  GROOVEMAP_MCP_MAX_RESULT_BYTES  most bytes one tool result may send (default 262144)
   GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT  seconds to wait for the telemetry flush at exit
 
 The transport is chosen only by --transport; there is no environment variable for it.

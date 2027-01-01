@@ -4,12 +4,14 @@ import json
 import re
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from typing import Any, overload
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 import structlog
 from mcp.server.mcpserver import Context  # noqa: TC002 -- shared with runtime-inspected tool annotations
+
+from mcp_server.failure import ToolFailure
 
 
 # Keep the historical logger identity while moving the HTTP boundary out of server.py.
@@ -26,6 +28,10 @@ _DELEGATED_ROUTES = re.compile(r"^/api/(activity/events|user/consent(/[^/]+)?)$"
 # global daily budget. Without a token the route still answers from the public cache.
 _NLQ_ROUTE = "/api/nlq/query"
 
+# Why `find_path` reports `found: false`. The route answers `{"found": false, "length": null, "path": []}` only for two
+# entities it resolved and searched; an unknown name is its own 404 and stays a failure.
+NO_PATH_REASON = "The two entities are not connected within max_depth. A larger max_depth (at most 10) may find a path."
+
 # The error a delegated tool returns instead of calling the API when no token is configured.
 DELEGATION_NOT_CONFIGURED = "delegation not configured"
 
@@ -34,6 +40,12 @@ DELEGATION_NOT_CONFIGURED = "delegation not configured"
 # media and company blocks) are tens of kilobytes, so 1 MiB is ample headroom while keeping a
 # runaway reply out of memory and out of an agent's context window.
 MAX_RESPONSE_BYTES = 1_048_576
+
+# The most one tool result may be, counted on the compact JSON text that is actually sent to the
+# client. A client hands the text to a model, so the limit is sized for a context window (about
+# 65,000 tokens), not for memory. GROOVEMAP_MCP_MAX_RESULT_BYTES changes it.
+DEFAULT_MAX_RESULT_BYTES = 262_144
+MAX_RESULT_BYTES_SETTING = "GROOVEMAP_MCP_MAX_RESULT_BYTES"
 
 
 # A query parameter whose name looks like it carries a credential. Its value is masked
@@ -131,6 +143,7 @@ class AppContext:
     base_url: str = dc_field(repr=False)  # nosemgrep: path-traversal — configured by the operator, not a tool argument
     app_token: str | None = dc_field(default=None, repr=False)  # nosemgrep: hardcoded-credential — read from the environment at lifespan start
     delegated_tools: bool = True  # False: the token signs NLQ questions only, and the three delegated tools are not offered
+    max_result_bytes: int = DEFAULT_MAX_RESULT_BYTES  # the most one tool result may send to the client, as compact JSON text
 
 
 def app_context(ctx: Context[AppContext, Any]) -> AppContext:
@@ -148,25 +161,32 @@ def delegation_error(app: AppContext) -> dict[str, Any] | None:
     if app.app_token and app.delegated_tools:
         return None
     if app.app_token:
-        return {
+        return ToolFailure(
+            {
+                "error": DELEGATION_NOT_CONFIGURED,
+                "detail": (
+                    "This tool acts for a collector and this server's app token signs natural-language questions only. "
+                    "Set GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on in the server's environment and restart the server to use it."
+                ),
+            }
+        )
+    return ToolFailure(
+        {
             "error": DELEGATION_NOT_CONFIGURED,
             "detail": (
-                "This tool acts for a collector and this server's app token signs natural-language questions only. "
-                "Set GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS=on in the server's environment and restart the server to use it."
+                "This tool acts for a collector and needs a delegated Catalog API app token. "
+                "Set GROOVEMAP_CATALOG_APP_TOKEN in the server's environment and restart the server."
             ),
         }
-    return {
-        "error": DELEGATION_NOT_CONFIGURED,
-        "detail": (
-            "This tool acts for a collector and needs a delegated Catalog API app token. "
-            "Set GROOVEMAP_CATALOG_APP_TOKEN in the server's environment and restart the server."
-        ),
-    }
+    )
 
 
 DELEGATED_TOOLS_SETTING = "GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS"
 _SWITCH_ON = frozenset({"1", "true", "yes", "on"})
 _SWITCH_OFF = frozenset({"", "0", "false", "no", "off"})
+
+
+_MIN_RESULT_BYTES = 1_024
 
 
 class SettingError(Exception):
@@ -191,6 +211,20 @@ def delegated_tools_choice(raw: str | None, *, token_configured: bool) -> bool:
         msg = f"{DELEGATED_TOOLS_SETTING} is on but GROOVEMAP_CATALOG_APP_TOKEN is not set: the delegated tools need the token"
         raise SettingError(msg)
     return True
+
+
+def max_result_bytes_choice(raw: str | None) -> int:
+    """Read GROOVEMAP_MCP_MAX_RESULT_BYTES: a whole number of bytes from 1,024 up, else the default.
+
+    An unusable value is refused rather than guessed, and is not echoed.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return DEFAULT_MAX_RESULT_BYTES
+    if not (text.isascii() and text.isdigit()) or int(text) < _MIN_RESULT_BYTES:
+        msg = f"{MAX_RESULT_BYTES_SETTING} must be a whole number of bytes of at least {_MIN_RESULT_BYTES:,} (or unset)"
+        raise SettingError(msg)
+    return int(text)
 
 
 def _auth(app: AppContext, path: str, *, anonymous: bool = False) -> dict[str, Any]:
@@ -309,7 +343,7 @@ async def _status_error(app: AppContext, response: httpx.Response, route: str) -
     if route == _NLQ_ROUTE and (status == 401 or (status == 429 and _nlq_limit_name(reason))):
         return _nlq_refusal(app, response, route, status, reason)
     message = f"API returned HTTP {status}"
-    return {"error": f"{message}: {reason}" if reason else message, "status": status, "route": route}
+    return ToolFailure({"error": f"{message}: {reason}" if reason else message, "status": status, "route": route})
 
 
 NLQ_SIGN_IN_REQUIRED = "sign-in required"
@@ -354,9 +388,9 @@ def _nlq_refusal(app: AppContext, response: httpx.Response, route: str, status: 
                 "Set GROOVEMAP_CATALOG_APP_TOKEN to an app token that has the nlq:query scope in the server's "
                 "environment and restart the server. Questions already answered in the public cache work without one."
             )
-        return {"error": error, "detail": detail, "status": status, "route": route}
+        return ToolFailure({"error": error, "detail": detail, "status": status, "route": route})
     name = _nlq_limit_name(reason)
-    result: dict[str, Any] = {"error": f"{name}: {reason}", "status": status, "route": route}
+    result = ToolFailure({"error": f"{name}: {reason}", "status": status, "route": route})
     retry_after = response.headers.get("retry-after", "")
     if retry_after.isdigit():
         result["retry_after_seconds"] = int(retry_after)
@@ -387,16 +421,15 @@ def _not_an_object(app: AppContext, path: str, data: object) -> dict[str, Any]:
     kind = "null" if data is None else type(data).__name__
     preview = _cap(_mask_base_url(json.dumps(data), app), MAX_PREVIEW_CHARS)
     logger.error("API reply was not a JSON object", route=path, reply_type=kind)
-    return {"error": f"API returned a JSON {kind} where an object was expected: {preview}", "route": path}
+    return ToolFailure({"error": f"API returned a JSON {kind} where an object was expected: {preview}", "route": path})
 
 
 async def _call(app: AppContext, method: str, path: str, **request: Any) -> dict[str, Any]:
     """Send one promoted Catalog API request; see `_send`. A reply that is not an object is an error."""
-    reply = await _send(app, method, path, null_ok=False, **request)
-    return reply if reply is not None else _not_an_object(app, path, None)
+    return await _send(app, method, path, **request)
 
 
-async def _send(app: AppContext, method: str, path: str, *, null_ok: bool, anonymous: bool = False, **request: Any) -> dict[str, Any] | None:
+async def _send(app: AppContext, method: str, path: str, *, anonymous: bool = False, **request: Any) -> dict[str, Any]:
     """Send one promoted Catalog API request and map its reply or failure to a tool result.
 
     Each verb helper passes its own request keywords, and the per-route authorization
@@ -424,32 +457,35 @@ async def _send(app: AppContext, method: str, path: str, *, null_ok: bool, anony
         except ValueError:
             media_type = _cap(content_type.split(";", 1)[0].strip(), 100) or "no content type"
             logger.error("API reply was not JSON", route=path, content_type=media_type)
-            return {"error": f"API returned a reply that is not JSON ({media_type})", "route": path}
-        if data is None and null_ok:
-            return None
+            return ToolFailure({"error": f"API returned a reply that is not JSON ({media_type})", "route": path})
         if not isinstance(data, dict):
             return _not_an_object(app, path, data)
         return data
     except ResponseTooLargeError as exc:
         logger.error("API response too large", route=path, limit_bytes=exc.limit)
-        return {
-            "error": f"API response exceeded the {exc.limit:,}-byte limit",
-            "detail": (
-                f"The Catalog API reply was larger than the {exc.limit:,} bytes this server reads from one request, "
-                "so it was abandoned and nothing from it was returned. Narrow the request if the tool allows it."
-            ),
-            "route": path,
-        }
+        return ToolFailure(
+            {
+                "error": f"API response exceeded the {exc.limit:,}-byte limit",
+                "detail": (
+                    f"The Catalog API reply was larger than the {exc.limit:,} bytes this server reads from one request, "
+                    "so it was abandoned and nothing from it was returned. Narrow the request if the tool allows it."
+                ),
+                "route": path,
+            }
+        )
+    except RecursionError:
+        logger.error("API reply nested too deeply", route=path)
+        return ToolFailure({"error": "API returned a reply nested too deeply to read", "route": path})
     except httpx.TimeoutException as exc:
         logger.error("API request timed out", route=path, error=_mask_base_url(repr(exc), app))
-        return {"error": f"API request timed out: {_timeout_cause(app, exc)}", "route": path}
+        return ToolFailure({"error": f"API request timed out: {_timeout_cause(app, exc)}", "route": path})
     except Exception as exc:
         # An exception's text is not ours to vouch for, so the configured base URL, which may
         # carry credentials, is masked in what is logged and returned in case a client library
         # quotes the request URL back.
         logger.error("API request failed", route=path, error=_mask_base_url(repr(exc), app))
         message = _mask_base_url(str(exc).strip(), app) or type(exc).__name__
-        return {"error": f"API request failed: {message}", "route": path}
+        return ToolFailure({"error": f"API request failed: {message}", "route": path})
 
 
 # The route the startup probe asks for.
@@ -472,7 +508,7 @@ async def probe_catalog_api(app: AppContext) -> bool:
     that answers 404 because the path in it is wrong.
     """
     reply = await _call(app, "GET", PROBE_ROUTE, timeout=PROBE_TIMEOUT_SECONDS, headers={PROBE_HEADER: "1"})
-    error = reply.get("error")
+    error = reply.get("error") if isinstance(reply, ToolFailure) else None
     if error is None:
         logger.info("✅ Catalog API answered", api_base_url=redact_url(app.base_url))
         return True
@@ -491,18 +527,8 @@ async def probe_catalog_api(app: AppContext) -> bool:
     return False
 
 
-@overload
-async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]: ...
-@overload
-async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None, *, null_ok: bool) -> dict[str, Any] | None: ...
-async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None, *, null_ok: bool = False) -> dict[str, Any] | None:
-    """Call a promoted Catalog API GET route and preserve its JSON/error mapping.
-
-    `null_ok` is for a route whose documented answer for "nothing found" is JSON `null`
-    (the path search); any other reply that is not an object is an error.
-    """
-    if null_ok:
-        return await _send(app, "GET", path, null_ok=True, params=params)
+async def api_get(app: AppContext, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Call a promoted Catalog API GET route and preserve its JSON/error mapping."""
     return await _call(app, "GET", path, params=params)
 
 
@@ -540,12 +566,15 @@ async def find_path(app: AppContext, **kwargs: Any) -> dict[str, Any]:
                 "to_type": params.get("to_type", ""),
                 "max_depth": params.get("max_depth", 10),
             },
-            null_ok=True,
         )
 
-    return await agent_tools.find_path(
+    result = await agent_tools.find_path(
         driver=None,
         resolve_name=resolve_name,
         find_shortest_path_fn=find_shortest_path_fn,
         **kwargs,
     )
+    if not isinstance(result, ToolFailure) and result.get("found") is False:
+        # Two entities that exist and are not connected: an answer to the question, not a failure.
+        return {**result, "reason": NO_PATH_REASON}
+    return result

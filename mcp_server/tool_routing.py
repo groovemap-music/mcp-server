@@ -18,6 +18,7 @@ from pydantic import BaseModel, BeforeValidator, Field, PlainValidator, WithJson
 
 from mcp_server.catalog_api import AppContext, api_get, api_post, api_put, app_context, delegation_error
 from mcp_server.catalog_api import find_path as api_find_path
+from mcp_server.failure import ToolFailure
 
 
 # The closed sets a tool argument can take, as `Literal` types so the published input schema
@@ -116,7 +117,7 @@ def _id_or_error(value: object, name: str) -> tuple[str, None] | tuple[None, dic
     try:
         return _canonical_id(value), None
     except ValueError as exc:
-        return None, {"error": f"Invalid {name}: {exc}", "detail": "No request was sent to the Catalog API."}
+        return None, ToolFailure({"error": f"Invalid {name}: {exc}", "detail": "No request was sent to the Catalog API."})
 
 
 def _range_error(value: object, name: str, bounds: tuple[int, int]) -> dict[str, Any] | None:
@@ -124,7 +125,7 @@ def _range_error(value: object, name: str, bounds: tuple[int, int]) -> dict[str,
     low, high = bounds
     if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
         return None
-    return {"error": f"Invalid {name}: must be a whole number from {low} to {high}", "detail": "No request was sent to the Catalog API."}
+    return ToolFailure({"error": f"Invalid {name}: must be a whole number from {low} to {high}", "detail": "No request was sent to the Catalog API."})
 
 
 def _search_types_pattern() -> str:
@@ -187,7 +188,7 @@ def _cap_error(tool: str, name: str, value: object, cap: int | _ListCap) -> dict
         if not isinstance(value, str) or len(value) <= cap:
             return None
         problem = f"{name} is too long: {len(value):,} characters; {tool} accepts at most {cap:,}"
-    return {"error": problem, "detail": "No request was sent to the Catalog API."}
+    return ToolFailure({"error": problem, "detail": "No request was sent to the Catalog API."})
 
 
 def _capped(**caps: int | _ListCap) -> Callable[[_Handler], _Handler]:
@@ -263,21 +264,25 @@ def _path_segment(value: str, name: str, route: str) -> tuple[str, None] | tuple
     stripped = value.strip()
     if stripped in _NON_SEGMENTS:
         what = "must not be empty or blank" if not stripped else f"{stripped!r} is a path step, not a name"
-        return None, {
-            "error": f"Invalid {name}: {what} (got {value!r})",
-            "detail": (
-                f"The Catalog API route {route} takes {name} as a single path segment, and this value would "
-                "drop or climb a segment instead of naming anything, so no request was sent."
-            ),
-        }
+        return None, ToolFailure(
+            {
+                "error": f"Invalid {name}: {what} (got {value!r})",
+                "detail": (
+                    f"The Catalog API route {route} takes {name} as a single path segment, and this value would "
+                    "drop or climb a segment instead of naming anything, so no request was sent."
+                ),
+            }
+        )
     if "/" in value:
-        return None, {
-            "error": f"Unsupported {name}: a value containing '/' cannot be looked up yet (got {value!r})",
-            "detail": (
-                f"The Catalog API route {route} takes {name} as a single path segment, and a '/' cannot travel in one, "
-                "so no request was sent. This is not a 'not found' answer: the catalog may well hold this value."
-            ),
-        }
+        return None, ToolFailure(
+            {
+                "error": f"Unsupported {name}: a value containing '/' cannot be looked up yet (got {value!r})",
+                "detail": (
+                    f"The Catalog API route {route} takes {name} as a single path segment, and a '/' cannot travel in one, "
+                    "so no request was sent. This is not a 'not found' answer: the catalog may well hold this value."
+                ),
+            }
+        )
     return url_quote(value, safe=""), None
 
 
@@ -318,7 +323,7 @@ async def search(
             that range is refused with an error.
     """
     if invalid := _invalid_search_types(types):
-        return {"error": f"Invalid types: {_search_types_problem(invalid)}", "detail": "No request was sent to the Catalog API."}
+        return ToolFailure({"error": f"Invalid types: {_search_types_problem(invalid)}", "detail": "No request was sent to the Catalog API."})
     if error := _range_error(limit, "limit", _LIMIT_RANGE):
         return error
     requested = _requested_search_types(types) or list(_VALID_SEARCH_TYPES)
@@ -328,7 +333,7 @@ async def search(
         try:
             params["media"] = validate_media_filter(media)
         except ValueError as exc:
-            return {"error": f"{exc} Valid families: {', '.join(_MEDIA_FAMILIES)}. Valid medium ids: {', '.join(_MEDIA_IDS)}."}
+            return ToolFailure({"error": f"{exc} Valid families: {', '.join(_MEDIA_FAMILIES)}. Valid medium ids: {', '.join(_MEDIA_IDS)}."})
     # Country is an open vocabulary; catalog-api matches it exactly, so no folding here.
     countries = [value.strip() for value in country or [] if value and value.strip()]
     if countries:
@@ -482,9 +487,9 @@ async def find_path(
     from_type_lower = from_type.lower()
     to_type_lower = to_type.lower()
     if from_type_lower not in _VALID_ENTITY_TYPES:
-        return {"error": f"Invalid from_type: {from_type}. Must be one of: {', '.join(sorted(_VALID_ENTITY_TYPES))}"}
+        return ToolFailure({"error": f"Invalid from_type: {from_type}. Must be one of: {', '.join(sorted(_VALID_ENTITY_TYPES))}"})
     if to_type_lower not in _VALID_ENTITY_TYPES:
-        return {"error": f"Invalid to_type: {to_type}. Must be one of: {', '.join(sorted(_VALID_ENTITY_TYPES))}"}
+        return ToolFailure({"error": f"Invalid to_type: {to_type}. Must be one of: {', '.join(sorted(_VALID_ENTITY_TYPES))}"})
     if error := _range_error(max_depth, "max_depth", _DEPTH_RANGE):
         return error
 
@@ -516,7 +521,7 @@ async def get_trends(
     """
     entity_type_lower = entity_type.lower()
     if entity_type_lower not in _VALID_ENTITY_TYPES:
-        return {"error": f"Invalid type: {entity_type}. Must be artist, genre, label, or style"}
+        return ToolFailure({"error": f"Invalid type: {entity_type}. Must be artist, genre, label, or style"})
     return await api_get(app_context(ctx), "/api/trends", {"name": name, "type": entity_type_lower})
 
 
@@ -618,7 +623,7 @@ async def lookup_release(
             "not found".
     """
     if provider not in _VALID_LOOKUP_PROVIDERS:
-        return {"error": f"Invalid provider: {provider}. Must be one of: {', '.join(sorted(_VALID_LOOKUP_PROVIDERS))}"}
+        return ToolFailure({"error": f"Invalid provider: {provider}. Must be one of: {', '.join(sorted(_VALID_LOOKUP_PROVIDERS))}"})
     segment, error = _path_segment(value, "value", "/api/lookup/{provider}/{value}")
     if error:
         return error
@@ -653,13 +658,15 @@ async def record_recommendation_outcome(
     """
     outcome_lower = outcome.lower()
     if outcome_lower not in _RECOMMENDATION_OUTCOMES:
-        return {"error": f"Invalid outcome: {outcome}. Must be one of: {', '.join(_RECOMMENDATION_OUTCOMES)}"}
+        return ToolFailure({"error": f"Invalid outcome: {outcome}. Must be one of: {', '.join(_RECOMMENDATION_OUTCOMES)}"})
     for name, value in (("impression_id", impression_id), ("item_id", item_id)):
         if not value.strip():
-            return {
-                "error": f"Invalid {name}: must not be empty",
-                "detail": "Take it from the recommendation being reported on. No event was recorded.",
-            }
+            return ToolFailure(
+                {
+                    "error": f"Invalid {name}: must not be empty",
+                    "detail": "Take it from the recommendation being reported on. No event was recorded.",
+                }
+            )
 
     app = app_context(ctx)
     if error := delegation_error(app):
@@ -745,18 +752,20 @@ def _grant_refusal(confirmation: _GrantAnswer | None) -> dict[str, Any] | None:
     """
     if isinstance(confirmation, AcceptedElicitation):
         if confirmation.data == _CANNOT_ASK:
-            return {
-                "error": "consent not granted: this client cannot ask the collector to confirm it",
-                "detail": (
-                    "Granting consent needs an MCP client that supports form elicitation, so the collector can "
-                    f"confirm the grant themselves. {_UNCHANGED}"
-                ),
-            }
+            return ToolFailure(
+                {
+                    "error": "consent not granted: this client cannot ask the collector to confirm it",
+                    "detail": (
+                        "Granting consent needs an MCP client that supports form elicitation, so the collector can "
+                        f"confirm the grant themselves. {_UNCHANGED}"
+                    ),
+                }
+            )
         if isinstance(confirmation.data, ConsentGrantConfirmation) and confirmation.data.grant:
             return None
-        return {"error": _GRANT_NOT_CONFIRMED, "detail": f"The collector answered no. {_UNCHANGED}"}
+        return ToolFailure({"error": _GRANT_NOT_CONFIRMED, "detail": f"The collector answered no. {_UNCHANGED}"})
     action = confirmation.action if confirmation is not None else "not asked"
-    return {"error": _GRANT_NOT_CONFIRMED, "detail": f"The confirmation was {action}. {_UNCHANGED}"}
+    return ToolFailure({"error": _GRANT_NOT_CONFIRMED, "detail": f"The confirmation was {action}. {_UNCHANGED}"})
 
 
 @_capped(purpose=_CHOICE_CHARS)
@@ -783,7 +792,7 @@ async def set_consent(
         granted: True to grant consent for the purpose, False to revoke it.
     """
     if purpose not in _CONSENT_PURPOSES:
-        return {"error": f"Invalid purpose: {purpose}. Must be one of: {', '.join(_CONSENT_PURPOSES)}"}
+        return ToolFailure({"error": f"Invalid purpose: {purpose}. Must be one of: {', '.join(_CONSENT_PURPOSES)}"})
 
     app = app_context(ctx)
     if error := delegation_error(app):
