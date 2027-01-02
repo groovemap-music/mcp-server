@@ -17,7 +17,8 @@ adapter. You need Python 3.14 (installed by `mise`), [`mise`](https://mise.jdx.d
 This package is not installable with `pip install` yet: its two framework libraries,
 `groovemap-agent-tools` and `groovemap-runtime`, are pinned to a commit of
 [`python-libraries`](https://github.com/groovemap-music/python-libraries) and are not on PyPI,
-so a built wheel cannot resolve them. Run it from a checkout, as below. It supports Python 3.14
+so a built wheel cannot resolve them, and `uvx` cannot run it. Use the published image
+([below](#run-the-published-image)) or run it from a checkout. It supports Python 3.14
 only (`Requires-Python: >=3.14,<3.15`), so a newer system `python3` does not work: use the one
 `mise` installs.
 
@@ -74,6 +75,47 @@ borrow. Start your own with the quick start in the
 this server's default `API_BASE_URL`). If nothing answers there, the server logs
 `⚠️ Catalog API did not answer` at startup and every tool returns
 `API request failed: All connection attempts failed`.
+
+## Run the published image
+
+Each version tag publishes `ghcr.io/groovemap-music/mcp-server`. You need only Docker and a
+reachable Catalog API, not a checkout, `mise`, `just` or `uv`. Replace `<tag>` with a published
+tag of that package. Inside a container `localhost` is the container itself, so reach a Catalog
+API on your machine as `http://host.docker.internal:8004`; on Docker Engine for Linux that name
+does not resolve by itself, so add `--add-host=host.docker.internal:host-gateway` to the `docker run`.
+
+For a client that launches the server as a subprocess (stdio), the client runs this and speaks
+MCP over its stdin and stdout; `-i` keeps stdin open:
+
+```bash
+docker run --rm -i \
+  -e API_BASE_URL=http://host.docker.internal:8004 \
+  ghcr.io/groovemap-music/mcp-server:<tag> --transport stdio
+```
+
+For Streamable HTTP, the image binds every interface inside the container, so it refuses to
+start without a bearer token. Make a token file once (the value never passes through your
+shell history), then mount it as a secret and publish the port on loopback only:
+
+```bash
+mkdir -p "$HOME/.config/groovemap"
+(umask 077 && head -c 32 /dev/urandom | base64 | tr -d '=+/\n' > "$HOME/.config/groovemap/mcp-http-token")
+
+docker run --rm -p 127.0.0.1:8000:8000 \
+  --mount type=bind,source="$HOME/.config/groovemap/mcp-http-token",target=/run/secrets/mcp_http_token,readonly \
+  -e MCP_HTTP_TOKEN_FILE=/run/secrets/mcp_http_token \
+  -e API_BASE_URL=http://host.docker.internal:8004 \
+  ghcr.io/groovemap-music/mcp-server:<tag>
+```
+
+The server is then at `http://127.0.0.1:8000/mcp` (send `Authorization: Bearer <the token in
+that file>`), with `GET /health` needing no token. The container runs as uid 1000, so on a Linux
+host keep the file at `0600` and give it to that user with `sudo chown 1000 "$HOME/.config/groovemap/mcp-http-token"`;
+do not make it readable by everyone. (Docker Desktop needs no change.) To pass a
+token as an environment variable instead, `export MCP_HTTP_TOKEN` in your shell from a
+password manager or `read -rs MCP_HTTP_TOKEN` and use `-e MCP_HTTP_TOKEN` with no value, so
+Docker takes it from your environment. `GROOVEMAP_CATALOG_APP_TOKEN` is passed the same way.
+[Configuration](docs/configuration.md) lists every setting.
 
 ## Run locally
 

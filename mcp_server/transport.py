@@ -204,6 +204,9 @@ environment (Streamable HTTP listener only):
 
 environment (all transports):
   API_BASE_URL             Catalog API base URL the tools call
+  GROOVEMAP_CATALOG_APP_TOKEN  token that signs nlq_query; with the setting below it also offers get_consent, set_consent
+                           and record_recommendation_outcome
+  GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS  on, to offer those three tools (needs the token); unset or off withholds them
   GROOVEMAP_MCP_MAX_RESULT_BYTES  most bytes one tool result may send (default 262144)
   GROOVEMAP_TELEMETRY_SHUTDOWN_TIMEOUT  seconds to wait for the telemetry flush at exit
 
@@ -245,11 +248,15 @@ def run_transport(server: MCPServer, transport: Transport, settings: HttpSetting
             port=settings.port,
             bearer_token_required=settings.token is not None,
         )
+        # log_config=None leaves uvicorn's loggers to propagate to the root handler that
+        # `configure_logging` installed: the server's one format, on stderr. Its own dictConfig
+        # would add a second format and write access lines to stdout.
         config = uvicorn.Config(
             build_http_app(server, settings),
             host=settings.host,
             port=settings.port,
             log_level=server.settings.log_level.lower(),
+            log_config=None,
         )
         anyio.run(uvicorn.Server(config).serve)
     else:

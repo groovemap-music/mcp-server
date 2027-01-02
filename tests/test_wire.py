@@ -377,8 +377,9 @@ def _listener(catalog_server: Catalog, log_dir: Path, **extra: str) -> Iterator[
         **_server_environment(catalog_server, MCP_HOST="127.0.0.1", MCP_PORT=str(port), MCP_HTTP_TOKEN=BEARER_TOKEN, **extra),
     }
     log = (log_dir / "server.log").open("w", encoding="utf-8")
+    out = (log_dir / "stdout.log").open("w", encoding="utf-8")
     process = subprocess.Popen(  # noqa: S603 -- this interpreter, fixed arguments
-        [sys.executable, "-c", SERVER_CODE, "--transport", "streamable-http"], cwd=ROOT, env=environment, stdout=log, stderr=log
+        [sys.executable, "-c", SERVER_CODE, "--transport", "streamable-http"], cwd=ROOT, env=environment, stdout=out, stderr=log
     )
     try:
         _wait_for(f"http://127.0.0.1:{port}/health")
@@ -391,6 +392,7 @@ def _listener(catalog_server: Catalog, log_dir: Path, **extra: str) -> Iterator[
             process.kill()
             process.wait()
         log.close()
+        out.close()
 
 
 @pytest.fixture(scope="module")
@@ -544,6 +546,16 @@ def test_delegated_tools_on_without_a_token_stops_the_server_at_startup(catalog:
     assert done.returncode != 0
     assert ENABLE_DELEGATED in done.stderr
     assert catalog.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["off", "OFF", "false", "0"])
+async def test_an_explicit_off_is_a_choice_and_logs_no_warning(catalog: Catalog, tmp_path: Path, setting: str) -> None:
+    errlog = tmp_path / "stderr.log"
+
+    await _run_stdio(catalog, errlog, **{ENABLE_DELEGATED: setting})
+
+    assert not any("Withheld" in line for line in errlog.read_text(encoding="utf-8").splitlines())
 
 
 @pytest.mark.asyncio
@@ -848,6 +860,53 @@ async def test_a_dot_segment_or_empty_value_is_refused_before_any_request(wire: 
     no_request_sent(wire.catalog)
 
 
+BLANK_CALLS = [
+    ("search", {"query": ""}, "query"),
+    ("search", {"query": "   "}, "query"),
+    ("get_trends", {"name": ""}, "name"),
+    ("get_trends", {"name": " \t"}, "name"),
+    ("find_path", {"from_name": "", "from_type": "artist", "to_name": "B", "to_type": "artist"}, "from_name"),
+    ("find_path", {"from_name": "A", "from_type": "artist", "to_name": "  ", "to_type": "artist"}, "to_name"),
+    ("nlq_query", {"query": ""}, "query"),
+    ("nlq_query", {"query": "  "}, "query"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tool", "arguments", "name"), BLANK_CALLS)
+async def test_a_blank_name_or_query_is_refused_before_any_request_like_the_path_tools(
+    wire: Wire, tool: str, arguments: dict[str, str], name: str
+) -> None:
+    async with wire.connect() as client:
+        result = await client.call_tool(tool, arguments)
+
+    assert result.is_error is True
+    body = payload(result)
+    assert body["error"].startswith(f"Invalid {name}: must not be empty or blank (got ")
+    assert body["detail"] == "No request was sent to the Catalog API."
+    no_request_sent(wire.catalog)
+
+
+@pytest.mark.asyncio
+async def test_a_value_only_surrounded_by_spaces_is_still_sent_as_given(wire: Wire) -> None:
+    async with wire.connect() as client:
+        result = await client.call_tool("search", {"query": " Kraftwerk "})
+
+    assert result.is_error is False
+    (seen,) = wire.catalog.requests()
+    assert seen.query["q"] == [" Kraftwerk "]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["Barcode", "BARCODE", "barcode"])
+async def test_a_provider_in_any_case_reaches_the_producer_in_its_canonical_spelling(wire: Wire, provider: str) -> None:
+    async with wire.connect() as client:
+        result = await client.call_tool("lookup_release", {"provider": provider, "value": "5012345678900"})
+
+    assert result.is_error is False
+    assert [seen.path for seen in wire.catalog.requests()] == ["/api/lookup/barcode/5012345678900"]
+
+
 @pytest.mark.asyncio
 async def test_a_name_made_of_dots_that_is_not_a_path_step_still_resolves(wire: Wire) -> None:
     async with wire.connect() as client:
@@ -951,6 +1010,22 @@ async def test_userinfo_and_search_text_stay_out_of_the_log_and_every_line_has_o
 
 
 @pytest.mark.asyncio
+async def test_over_http_uvicorns_records_use_the_servers_one_format_on_stderr(catalog: Catalog, tmp_path: Path) -> None:
+    with _listener(catalog, tmp_path) as url:
+        async with Wire("streamable-http", catalog, url, tmp_path / "unused.log").connect() as client:
+            await client.call_tool("search", {"query": SEARCH_TEXT})
+        httpx.get(url.removesuffix("/mcp") + "/health", timeout=10)
+        httpx.get(url, timeout=10)  # refused without the token: still an access line
+
+    lines = (tmp_path / "server.log").read_text(encoding="utf-8").splitlines()
+    assert any("Started server process" in line for line in lines)
+    assert any("GET /health" in line for line in lines)  # uvicorn's access line
+    assert [line for line in lines if not LOG_LINE.match(line)] == []  # no `INFO:     ` lines
+    assert not any(SEARCH_TEXT in line or BEARER_TOKEN in line for line in lines)
+    assert (tmp_path / "stdout.log").read_text(encoding="utf-8") == ""  # stdout stays the protocol channel
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("suffix", ["/", "//"])
 async def test_a_trailing_slash_in_the_base_url_still_reaches_the_route(catalog: Catalog, tmp_path: Path, suffix: str) -> None:
     (result, *_) = await _run_stdio(catalog, tmp_path / "stderr.log", API_BASE_URL=catalog.base_url + suffix)
@@ -977,6 +1052,7 @@ def test_an_unusable_base_url_stops_the_server_at_startup_without_printing_it(ca
     assert done.returncode != 0
     assert "API_BASE_URL" in done.stderr
     assert "QUERYSECRET" not in done.stderr + done.stdout
+    assert "gateway" not in done.stderr  # there is no setting that adds a header
     assert catalog.seen == []
 
 

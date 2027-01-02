@@ -15,9 +15,11 @@ if ! library_is_valid; then
     echo "GROOVEMAP_LIBRARIES_REPO must be a clean checkout at ${expected}." >&2
     exit 2
   fi
-  library_checkout="$(mktemp -d)"
-  case "${library_checkout}" in
-  /tmp/* | /private/tmp/* | /var/folders/*) ;;
+  # The checkout is deleted on exit, so make it a directory this script just created and named,
+  # wherever TMPDIR points, and delete only a directory with that name.
+  library_checkout="$(mktemp -d "${TMPDIR:-/tmp}/groovemap-libraries.XXXXXX")"
+  case "${library_checkout##*/}" in
+  groovemap-libraries.??????) ;;
   *)
     echo "Unexpected temporary checkout path: ${library_checkout}" >&2
     exit 2

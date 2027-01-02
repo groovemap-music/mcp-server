@@ -248,6 +248,13 @@ class TestRefusals:
         assert payload["error"].startswith(error)
 
     @pytest.mark.asyncio
+    async def test_a_string_for_a_list_argument_says_a_list_of_strings(self) -> None:
+        payload = await _refused("search", {"query": "Miles", "country": "Japan"})
+
+        assert payload["error"].startswith("Invalid country: must be a list of strings")
+        assert "a string or null" not in payload["error"]
+
+    @pytest.mark.asyncio
     async def test_each_broken_argument_is_named_once(self) -> None:
         payload = await _refused("find_path", {"from_name": "A", "from_type": "Song", "to_name": "B", "to_type": "artist", "max_depth": 0})
 

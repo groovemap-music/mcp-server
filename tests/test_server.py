@@ -935,7 +935,7 @@ class TestLookupRelease:
         assert "error" in result
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("provider", ["label_code", "BARCODE", "../admin", ""])
+    @pytest.mark.parametrize("provider", ["label_code", "../admin", ""])
     async def test_an_unknown_provider_never_reaches_the_api(self, mock_context, app_ctx, provider):
         from mcp_server.server import lookup_release
 
@@ -945,6 +945,17 @@ class TestLookupRelease:
 
         assert "Invalid provider" in result["error"]
         app_ctx.client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("provider", ["BARCODE", "Barcode"])
+    async def test_a_provider_in_another_case_is_sent_in_its_canonical_spelling(self, mock_context, app_ctx, provider):
+        from mcp_server.server import lookup_release
+
+        app_ctx.client.get = AsyncMock(return_value=_mock_response({"releases": []}))
+
+        await lookup_release(provider=provider, value="012345678905", ctx=mock_context)
+
+        assert app_ctx.client.get.call_args.args[0].endswith("/api/lookup/barcode/012345678905")
 
     @pytest.mark.asyncio
     async def test_sends_no_authorization_header_even_when_delegation_is_configured(self, delegated_context, delegated_ctx):
