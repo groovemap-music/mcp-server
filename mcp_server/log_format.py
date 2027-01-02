@@ -48,8 +48,13 @@ def configure_logging() -> None:
     quiet_http_client_logs()
 
 
+def _stderr_logger(*_args: object) -> structlog.PrintLogger:
+    """A logger that prints to the stderr in place when it logs, not the one at configuration time."""
+    return structlog.PrintLogger(file=sys.stderr)
+
+
 def _render_tracebacks_without_locals() -> None:
-    """Make the server's own records print a traceback without the values of its local variables.
+    """Send the server's own records to stderr, printing a traceback without its local variables' values.
 
     structlog's default console renderer prints each frame's locals, which here would include the
     app token, the base URL with its userinfo, and the search text a tool was handed.
@@ -61,4 +66,6 @@ def _render_tracebacks_without_locals() -> None:
         else processor
         for processor in config["processors"]
     ]
-    structlog.configure(processors=processors)
+    # structlog's default logger prints to stdout. Over stdio that stream is the protocol; over
+    # Streamable HTTP it mixed the server's own lines into stdout beside uvicorn's.
+    structlog.configure(processors=processors, logger_factory=_stderr_logger)

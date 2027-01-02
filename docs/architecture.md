@@ -57,7 +57,7 @@ against a loopback HTTP stand-in built from `routes.json`.
   SDK transport, preserving `stdio` as the fallback. For Streamable HTTP it reads the
   `MCP_*` settings, refuses a non-loopback bind without a bearer token, wraps the SDK app in
   the bearer-token check, keeps DNS rebinding protection on for every bind, owns the
-  `GET /health` route, and serves the app under uvicorn.
+  `GET /health` route, and serves the app under uvicorn, whose own log records (startup and access lines) go through the server's one log format on stderr.
 - `mcp_server.registration` binds the stable ordered handler set to MCP, applies
   tool-level instrumentation, and sends a handler's `{"error": ...}` result as an MCP error
   result (`isError` set).

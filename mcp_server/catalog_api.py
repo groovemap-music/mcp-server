@@ -121,7 +121,7 @@ def normalize_base_url(raw: str, *, delegated: bool = False) -> str:
     if parts.query or parts.fragment:
         msg = (
             "API_BASE_URL must not contain a ?query or #fragment: neither can be joined to a route, and a credential in a query "
-            "would be sent in clear in every request URL. Put credentials in user:password@ or in a gateway header instead"
+            "would be sent in clear in every request URL. Remove it; a credential for the Catalog API can go in user:password@ (not while GROOVEMAP_CATALOG_APP_TOKEN is set)"
         )
         raise BaseUrlError(msg)
     if delegated and (parts.username is not None or parts.password is not None):

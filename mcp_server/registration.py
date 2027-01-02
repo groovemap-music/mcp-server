@@ -120,6 +120,11 @@ def flag_errors(func: ToolHandler) -> Callable[..., Awaitable[CallToolResult]]:
     return wrapper
 
 
+def _plural(rule: str) -> str:
+    """Make an item rule read as the entries of a list: "a string of at most 5 characters" -> "strings of at most 5 characters"."""
+    return rule.replace("a string", "strings", 1) if rule.startswith("a string") else rule
+
+
 def _rule(schema: dict[str, Any]) -> str:
     """Say in words what a published argument schema accepts: the rule and the allowed values."""
     if "enum" in schema:
@@ -139,7 +144,7 @@ def _rule(schema: dict[str, Any]) -> str:
             text = "a string of ASCII digits" if digits else "a string"
             return f"{text} of at most {schema['maxLength']:,} characters" if "maxLength" in schema else text
         case "array":
-            return f"a list of {_rule(schema.get('items', {}))}" if schema.get("items") else "a list"
+            return f"a list of {_plural(_rule(schema['items']))}" if schema.get("items") else "a list"
         case "boolean":
             return "true or false"
         case "null":

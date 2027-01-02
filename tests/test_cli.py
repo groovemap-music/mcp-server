@@ -25,7 +25,17 @@ def test_help_prints_usage_with_environment_settings_and_never_starts() -> None:
     result = _run("--help")
     assert result.returncode == 0
     assert result.stdout.startswith("usage: groovemap-mcp")
-    for expected in ("--transport", "stdio", "streamable-http", "MCP_HOST", "MCP_PORT", "MCP_HTTP_TOKEN", "API_BASE_URL"):
+    for expected in (
+        "--transport",
+        "stdio",
+        "streamable-http",
+        "MCP_HOST",
+        "MCP_PORT",
+        "MCP_HTTP_TOKEN",
+        "API_BASE_URL",
+        "GROOVEMAP_CATALOG_APP_TOKEN",
+        "GROOVEMAP_MCP_ENABLE_DELEGATED_TOOLS",
+    ):
         assert expected in result.stdout
     assert "ready" not in result.stdout + result.stderr
 

@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A bounded wait needs GNU timeout. A stock Mac has none (Homebrew coreutils installs it as
+# gtimeout); say so instead of reading a missing tool as the image refusing to start.
+if command -v timeout >/dev/null 2>&1; then
+  bounded=(timeout 60)
+elif command -v gtimeout >/dev/null 2>&1; then
+  bounded=(gtimeout 60)
+else
+  echo "This check needs timeout or gtimeout on PATH; neither was found. On macOS: brew install coreutils." >&2
+  exit 2
+fi
+
 repo_root="$(git rev-parse --show-toplevel)"
 image=mcp-server:local
 docker run --rm --entrypoint /app/.venv/bin/python "${image}" \
@@ -9,7 +20,7 @@ test "$(docker run --rm --entrypoint /usr/bin/id "${image}" -u):$(docker run --r
 test "$(docker image inspect "${image}" --format '{{ index .Config.Labels "org.opencontainers.image.title" }}')" = "mcp-server"
 
 # The image binds every interface, so without a bearer token it must refuse to start.
-refusal="$(timeout 60 docker run --rm --env OTEL_SDK_DISABLED=true "${image}" 2>&1)" && {
+refusal="$("${bounded[@]}" docker run --rm --env OTEL_SDK_DISABLED=true "${image}" 2>&1)" && {
   echo "The image started on a non-loopback bind with no MCP_HTTP_TOKEN." >&2
   exit 1
 }

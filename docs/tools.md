@@ -14,18 +14,18 @@ revision and digest.
 | MCP tool | Required schema fields | Optional schema fields and defaults | Catalog API operation |
 | --- | --- | --- | --- |
 | `search` | `query: string` | `types: string = "artist,label,master,release"`; `media: list[string] \| null = null`; `country: list[string] \| null = null`; `limit: integer = 20` | `GET /api/search` |
-| `get_artist_details` | `artist_id: string` | none | `GET /api/node/{node_id}?type=artist` |
-| `get_label_details` | `label_id: string` | none | `GET /api/node/{node_id}?type=label` |
-| `get_release_details` | `release_id: string` | none | `GET /api/node/{node_id}?type=release` |
+| `get_artist_details` | `artist_id: integer \| string` | none | `GET /api/node/{node_id}?type=artist` |
+| `get_label_details` | `label_id: integer \| string` | none | `GET /api/node/{node_id}?type=label` |
+| `get_release_details` | `release_id: integer \| string` | none | `GET /api/node/{node_id}?type=release` |
 | `get_genre_details` | `genre_name: string` | none | `GET /api/node/{node_id}?type=genre` |
 | `get_style_details` | `style_name: string` | none | `GET /api/node/{node_id}?type=style` |
-| `find_path` | `from_name: string`; `from_type: string`; `to_name: string`; `to_type: string` | `max_depth: integer = 10` | `GET /api/path` |
-| `get_trends` | `name: string` | `entity_type: string = "artist"` | `GET /api/trends` |
+| `find_path` | `from_name: string`; `from_type: artist \| genre \| label \| style`; `to_name: string`; `to_type: artist \| genre \| label \| style` | `max_depth: integer = 10` | `GET /api/path` |
+| `get_trends` | `name: string` | `entity_type: artist \| genre \| label \| style = "artist"` | `GET /api/trends` |
 | `get_graph_stats` | none | none | `GET /api/graph/stats` |
-| `get_collaborators` | `artist_id: string` | `limit: integer = 20` | `GET /api/collaborators/{artist_id}` |
+| `get_collaborators` | `artist_id: integer \| string` | `limit: integer = 20` | `GET /api/collaborators/{artist_id}` |
 | `get_genre_tree` | none | none | `GET /api/genre-tree` |
 | `nlq_query` | `query: string` | none | `POST /api/nlq/query` |
-| `lookup_release` | `provider: string`; `value: string` | none | `GET /api/lookup/{provider}/{value}` |
+| `lookup_release` | `provider: barcode \| catalog_number \| matrix`; `value: string` | none | `GET /api/lookup/{provider}/{value}` |
 
 ## Delegated tools
 
@@ -38,9 +38,9 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
 
 | MCP tool | Required schema fields | Optional schema fields and defaults | Catalog API operation |
 | --- | --- | --- | --- |
-| `record_recommendation_outcome` | `impression_id: string`; `item_id: string`; `outcome: string` | none | `POST /api/activity/events` |
+| `record_recommendation_outcome` | `impression_id: string`; `item_id: string`; `outcome: opened \| saved \| dismissed \| hidden` | none | `POST /api/activity/events` |
 | `get_consent` | none | none | `GET /api/user/consent` |
-| `set_consent` | `purpose: string`; `granted: boolean` | none | `PUT /api/user/consent/{purpose}` |
+| `set_consent` | `purpose: product_analytics \| model_training`; `granted: boolean` | none | `PUT /api/user/consent/{purpose}` |
 
 - `record_recommendation_outcome` sends `event_type` as `recommendation.<outcome>` alongside
   the `impression_id` and `item_id` it was given. The published vocabulary also carries
@@ -89,6 +89,9 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   canonical media taxonomy (the shared vocabulary for vinyl, tape, CD, and other formats) (see [Media filter and block](#media-filter-and-block)). An id the
   taxonomy does not define returns an error naming the unknown ids and the valid families,
   instead of an empty result set that reads as "no such records".
+- A `search` or `nlq_query` `query`, a `get_trends` `name` and a `find_path` `from_name` or `to_name`
+  that is empty or only whitespace is refused with `Invalid <name>: must not be empty or blank`
+  and no request is sent. A value with spaces around text is sent as given.
 - Path and trend entity types are limited to `artist`, `genre`, `label`, and `style` (any case);
   a path `max_depth` outside 1–10 is refused, not clamped.
 - Artist, label, and release identifiers are Discogs ids, positive signed 64-bit integers. Each
@@ -106,7 +109,7 @@ way, so an unconfigured deployment never reaches the API with an unauthenticated
   reach a different route (`get_genre_details("..")` would have asked `GET /api`). Longer runs
   of dots, such as `...`, are ordinary segments and are sent.
 - `lookup_release`'s `provider` is matched against `barcode`, `catalog_number`, and `matrix`
-  before any request; `value` is URL-encoded before it becomes a route segment. Both a value
+  (any case; the producer is sent the lower-case spelling) before any request; `value` is URL-encoded before it becomes a route segment. Both a value
   no alias carries and one whose alias points at no loaded release are returned by the
   producer as the same "no release found" 404, and its text comes back in the error
   (`API returned HTTP 404: No release found ...`).

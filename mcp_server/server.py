@@ -78,7 +78,8 @@ async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
     quiet_http_client_logs()
     if not delegated_tools:
         withdraw_delegated_tools(server)
-        if app_token is not None:
+        # An explicit `off` is a choice, not an oversight, so only an unset setting gets the notice.
+        if app_token is not None and not (getenv(DELEGATED_TOOLS_SETTING) or "").strip():
             logger.warning(
                 "Withheld get_consent, set_consent and record_recommendation_outcome: the app token signs nlq_query only. "
                 f"Set {DELEGATED_TOOLS_SETTING}=on to offer them."

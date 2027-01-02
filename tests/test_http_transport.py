@@ -250,7 +250,7 @@ class TestRunTransport:
 
         (app,), kwargs = config.call_args
         assert isinstance(app, BearerTokenMiddleware)
-        assert kwargs == {"host": ANY_INTERFACE, "port": 9100, "log_level": "info"}
+        assert kwargs == {"host": ANY_INTERFACE, "port": 9100, "log_level": "info", "log_config": None}
         anyio_run.assert_called_once_with(uvicorn_server.return_value.serve)
         server.run.assert_not_called()
         assert logs[-1]["bearer_token_required"] is True

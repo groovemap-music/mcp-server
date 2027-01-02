@@ -64,6 +64,7 @@ def _lower(value: object) -> object:
 # lower-case spellings, and "Artist" still means "artist".
 _FoldedEntityType = Annotated[EntityType, BeforeValidator(_lower)]
 _FoldedOutcome = Annotated[RecommendationOutcome, BeforeValidator(_lower)]
+_FoldedProvider = Annotated[LookupProvider, BeforeValidator(_lower)]
 
 # The ranges the producer's routes declare (`Query(ge=..., le=...)`): `/api/search` and
 # `/api/collaborators/{artist_id}` take a `limit` of 1-100, `/api/path` a `max_depth` of 1-10.
@@ -126,6 +127,18 @@ def _range_error(value: object, name: str, bounds: tuple[int, int]) -> dict[str,
     if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
         return None
     return ToolFailure({"error": f"Invalid {name}: must be a whole number from {low} to {high}", "detail": "No request was sent to the Catalog API."})
+
+
+def _blank_error(value: str, name: str) -> dict[str, Any] | None:
+    """The refusal for an empty or whitespace-only name or query, in the words the path tools use.
+
+    The producer answers a blank value with whatever it does for an empty search or an unknown
+    name, so it is refused here before any request leaves. A value that merely has spaces around
+    it is not blank and is sent as given.
+    """
+    if value.strip():
+        return None
+    return ToolFailure({"error": f"Invalid {name}: must not be empty or blank (got {value!r})", "detail": "No request was sent to the Catalog API."})
 
 
 def _search_types_pattern() -> str:
@@ -315,6 +328,8 @@ async def search(
         return ToolFailure({"error": f"Invalid types: {_search_types_problem(invalid)}", "detail": "No request was sent to the Catalog API."})
     if error := _range_error(limit, "limit", _LIMIT_RANGE):
         return error
+    if error := _blank_error(query, "query"):
+        return error
     requested = _requested_search_types(types) or list(_VALID_SEARCH_TYPES)
 
     params: dict[str, Any] = {"q": query, "types": ",".join(requested), "limit": limit}
@@ -469,6 +484,9 @@ async def find_path(
         max_depth: Maximum path length to search, a whole number from 1-10 (default 10). A value
             outside that range is refused with an error.
     """
+    for name, value in (("from_name", from_name), ("to_name", to_name)):
+        if error := _blank_error(value, name):
+            return error
     from_type_lower = from_type.lower()
     to_type_lower = to_type.lower()
     if from_type_lower not in _VALID_ENTITY_TYPES:
@@ -504,6 +522,8 @@ async def get_trends(
         entity_type: Type of entity: one of artist, genre, label, style (case-insensitive;
             default "artist").
     """
+    if error := _blank_error(name, "name"):
+        return error
     entity_type_lower = entity_type.lower()
     if entity_type_lower not in _VALID_ENTITY_TYPES:
         return ToolFailure({"error": f"Invalid type: {entity_type}. Must be artist, genre, label, or style"})
@@ -582,13 +602,15 @@ async def nlq_query(
     - "What's the most prolific electronic music label?"
     - "How are Kraftwerk and Afrika Bambaataa connected?"
     """
+    if error := _blank_error(query, "query"):
+        return error
     return await api_post(app_context(ctx), "/api/nlq/query", json_data={"query": query})
 
 
 @_capped(provider=_CHOICE_CHARS, value=_LOOKUP_VALUE_CHARS)
 async def lookup_release(
     ctx: Context[AppContext, Any],
-    provider: LookupProvider,
+    provider: _FoldedProvider,
     value: str,
 ) -> dict[str, Any]:
     """Resolve a catalogue identifier to the release(s) that carry it.
@@ -601,17 +623,18 @@ async def lookup_release(
     Public route; no delegated app token required.
 
     Args:
-        provider: The identifier namespace, exactly one of {providers} (lower-case).
+        provider: The identifier namespace, one of {providers} (any case; it is sent lower-case).
         value: The identifier value as read off the release (barcode digits, catalogue
             number, or matrix/runout inscription), exactly as given, at most 200 characters. Pass the value as
             written, slash included (such as "ABC 123/45").
     """
-    if provider not in _VALID_LOOKUP_PROVIDERS:
+    canonical = provider.lower()
+    if canonical not in _VALID_LOOKUP_PROVIDERS:
         return ToolFailure({"error": f"Invalid provider: {provider}. Must be one of: {', '.join(sorted(_VALID_LOOKUP_PROVIDERS))}"})
     segment, error = _path_segment(value, "value", "/api/lookup/{provider}/{value:path}")
     if error:
         return error
-    return await api_get(app_context(ctx), f"/api/lookup/{provider}/{segment}")
+    return await api_get(app_context(ctx), f"/api/lookup/{canonical}/{segment}")
 
 
 lookup_release.__doc__ = (lookup_release.__doc__ or "").format(providers=", ".join(sorted(_VALID_LOOKUP_PROVIDERS)))
